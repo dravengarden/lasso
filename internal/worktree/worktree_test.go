@@ -199,7 +199,7 @@ func TestGCProtectsIgnoredContentAndLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit(t, locked, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(string(head))+",module")
-	if got := gcContentGuard(ctx, locked, 0, GCOptions{}); got != "skip: submodules" {
+	if got := gcContentGuard(ctx, locked, func() int { return 0 }, GCOptions{}); got != "skip: submodules" {
 		t.Fatalf("submodule guard = %q", got)
 	}
 }

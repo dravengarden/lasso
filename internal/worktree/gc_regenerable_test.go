@@ -273,6 +273,26 @@ func TestDeclaredPathsAreExactAndAlwaysCarryTheirAge(t *testing.T) {
 	if ok, _ := classifyIgnored(root, []string{"apps/web/dist/", "private-data"}, true, declared); ok {
 		t.Fatal("undeclared ignored files must still preserve the tree")
 	}
+	// A file or symlink named like a declared or cached directory is not one.
+	if err := os.WriteFile(filepath.Join(root, "dist-file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := classifyIgnored(root, []string{"dist"}, true, declared); ok {
+		t.Fatal("an ignored file named dist must not match the declared directory")
+	}
+	if ok, _ := classifyIgnored(root, []string{"target"}, true, declared); ok {
+		t.Fatal("an ignored file or symlink named target is not a cache directory")
+	}
+	// A wrapper holding only caches does not impose the declared age.
+	if err := os.MkdirAll(filepath.Join(root, "apps/node_modules/pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "apps/web")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, uses := classifyIgnored(root, []string{"apps/"}, true, declared); !ok || uses {
+		t.Fatalf("cache-only wrapper = ok %v uses %v", ok, uses)
+	}
 	// Leading spaces are significant: " build/" is not "build/".
 	if ok, _ := classifyIgnored(root, []string{" build/"}, true, declared); ok {
 		t.Fatal("a path with a leading space must not match a declared path")
@@ -368,11 +388,16 @@ func TestDeclaredIgnoredContentThroughGC(t *testing.T) {
 			t.Fatalf("plan %s = %q, want %q", key, got, want)
 		}
 	}
-	// Declared content created after planning refreshes the idle time that
-	// RunGC rechecks immediately before removal.
-	if err := os.MkdirAll(filepath.Join(late, "dist"), 0o755); err != nil {
-		t.Fatal(err)
+	// Declared content created after RunGC's own plan refreshes the idle
+	// time that the pre-removal recheck samples after listing.
+	gcBeforeRecheck = func(e Entry) {
+		if e.Path == late {
+			if err := os.MkdirAll(filepath.Join(late, "dist"), 0o755); err != nil {
+				t.Error(err)
+			}
+		}
 	}
+	t.Cleanup(func() { gcBeforeRecheck = nil })
 	done, err := RunGC(ctx, f.wtRoot, f.repos(), "", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +408,10 @@ func TestDeclaredIgnoredContentThroughGC(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatal("aged declared tree was not removed")
 	}
-	if got := gotByEntry(done, "alpha/late"); got == "remove" {
+	if got := gotByEntry(done, "alpha/late"); got != "skip: declared ignored content too young" {
+		t.Fatalf("late declared content = %q", got)
+	}
+	if _, err := os.Stat(late); err != nil {
 		t.Fatal("tree with declared content created after planning was removed")
 	}
 	if _, err := os.Stat(filepath.Join(nested, "src/build/out")); err != nil {
@@ -391,6 +419,51 @@ func TestDeclaredIgnoredContentThroughGC(t *testing.T) {
 	}
 	if _, err := PlanGC(ctx, f.wtRoot, f.repos(), "", GCOptions{PruneIgnored: []string{"."}}); err == nil {
 		t.Fatal("invalid declared path accepted at the GC entry point")
+	}
+}
+
+func TestDeclaredPathOccupiedByFileOrSpacedNameThroughGC(t *testing.T) {
+	ctx := context.Background()
+	f := newWorktreeFixture(t)
+	if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"),
+		[]byte("/dist\n/ dist/\n/target\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string, setup func(string)) {
+		path, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", name, CreateOptions{From: "origin/main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup(path)
+		settledAge(t, path, 30*24*time.Hour)
+	}
+	mk("file", func(path string) {
+		if err := os.WriteFile(filepath.Join(path, "dist"), []byte("notes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	mk("link", func(path string) {
+		if err := os.Symlink("README.md", filepath.Join(path, "target")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	mk("spaced", func(path string) {
+		if err := os.MkdirAll(filepath.Join(path, " dist"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, " dist", "notes"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	opts := GCOptions{MinAge: time.Hour, PruneRegenerable: true, PruneIgnored: []string{"dist"}, PruneIgnoredMinAge: time.Hour}
+	done, err := RunGC(ctx, f.wtRoot, f.repos(), "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "link", "spaced"} {
+		if got := gotByEntry(done, "alpha/"+name); got != "skip: ignored content" {
+			t.Fatalf("%s = %q", name, got)
+		}
 	}
 }
 

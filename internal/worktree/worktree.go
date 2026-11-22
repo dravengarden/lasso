@@ -365,7 +365,15 @@ func Remove(ctx context.Context, repo, defaultBranch, root, project, name string
 	if err != nil {
 		return err
 	}
+	return removeAt(ctx, repo, defaultBranch, path, name, opts)
+}
 
+// gcBeforeRecheck lets tests change a tree between planning and RunGC's
+// pre-removal recheck. It is nil in production.
+var gcBeforeRecheck func(Entry)
+
+// removeAt removes the worktree at exactly path.
+func removeAt(ctx context.Context, repo, defaultBranch, path, name string, opts RemoveOptions) error {
 	branch := currentBranch(ctx, path)
 	dirty := isDirty(ctx, path)
 	head, _ := gitx.Out(ctx, path, "git", "rev-parse", "HEAD")
@@ -438,7 +446,8 @@ func PlanGC(ctx context.Context, root string, repos []Repo, project string, opts
 		case inUse(live, e.Path):
 			actions = append(actions, Action{Entry: e, Action: "skip: in use"})
 		default:
-			reason := gcContentGuard(ctx, e.Path, e.AgeDays, opts)
+			days := e.AgeDays
+			reason := gcContentGuard(ctx, e.Path, func() int { return days }, opts)
 			if reason == "" {
 				reason = "remove"
 			}
@@ -467,20 +476,28 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 			actions[i].Action = "skip: ambiguous path"
 			continue
 		}
-		// Recheck ignored content and idle time before Remove: Git ignores
+		if gcBeforeRecheck != nil {
+			gcBeforeRecheck(entry)
+		}
+		// Recheck ignored content, then idle time, before removal: Git ignores
 		// ignored files when deciding whether a worktree is clean enough to
 		// delete, and content created since planning refreshes the age.
-		age := ageDays(entry.Path)
-		if time.Duration(age)*24*time.Hour < opts.MinAge {
-			actions[i].Action = "skip: too young"
-			continue
+		age := 0
+		reason := gcContentGuard(ctx, entry.Path, func() int { age = ageDays(entry.Path); return age }, opts)
+		if reason == "" {
+			if age == 0 {
+				age = ageDays(entry.Path)
+			}
+			if time.Duration(age)*24*time.Hour < opts.MinAge {
+				reason = "skip: too young"
+			}
 		}
-		if reason := gcContentGuard(ctx, entry.Path, age, opts); reason != "" {
+		if reason != "" {
 			actions[i].Action = reason
 			continue
 		}
-		if err := Remove(ctx, actions[i].Entry.Repo, actions[i].Entry.DefaultBranch, root,
-			actions[i].Entry.Project, actions[i].Entry.Name,
+		// Remove exactly the checkout that passed the checks.
+		if err := removeAt(ctx, entry.Repo, entry.DefaultBranch, entry.Path, entry.Name,
 			RemoveOptions{DeleteBranch: opts.DeleteBranch}); err != nil {
 			actions[i].Action = "failed: " + err.Error()
 			failures = append(failures, fmt.Errorf("%s/%s: %w", actions[i].Entry.Project, actions[i].Entry.Name, err))
@@ -492,7 +509,7 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 // GC has no knowledge of build artifacts or live runtime ownership. Ignored
 // files may be unique user data; only an explicit lifecycle owner may retire
 // them. Submodule worktrees need their own teardown and are never forced.
-func gcContentGuard(ctx context.Context, path string, ageDays int, opts GCOptions) string {
+func gcContentGuard(ctx context.Context, path string, age func() int, opts GCOptions) string {
 	ignored, err := ignoredEntries(ctx, path)
 	if err != nil {
 		return "skip: cannot inspect ignored files"
@@ -509,7 +526,9 @@ func gcContentGuard(ctx context.Context, path string, ageDays int, opts GCOption
 		if minAge < opts.MinAge {
 			minAge = opts.MinAge
 		}
-		if usesDeclared && time.Duration(ageDays)*24*time.Hour < minAge {
+		// Sample idle time only after listing: content that appeared before
+		// the listing has already refreshed it.
+		if usesDeclared && time.Duration(age())*24*time.Hour < minAge {
 			return "skip: declared ignored content too young"
 		}
 	}
@@ -713,16 +732,23 @@ func classifyIgnored(root string, ignored []string, regenerable bool, declared [
 		if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "../") {
 			return false, usesDeclared
 		}
-		authorized := false
+		// A directory entry may itself be the declared or cached directory; a
+		// file or symlink qualifies only through a directory above it.
+		scope := rel
+		if !isDir {
+			scope = filepath.ToSlash(filepath.Dir(rel))
+		}
+		authorized, containsDeclared := false, false
 		for _, d := range declared {
-			if within(rel, d) {
+			if scope != "." && within(scope, d) {
 				authorized = true
-			}
-			if within(rel, d) || within(d, rel) {
 				usesDeclared = true
 			}
+			if isDir && rel != d && within(d, rel) {
+				containsDeclared = true
+			}
 		}
-		if authorized || cached(rel) {
+		if authorized || (!containsDeclared && scope != "." && cached(scope)) {
 			continue
 		}
 		if !isDir {
