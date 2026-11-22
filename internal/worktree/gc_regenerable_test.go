@@ -187,13 +187,13 @@ func TestNixOutLinksAndSiteBuildsAreRegenerable(t *testing.T) {
 	if err := os.Symlink("/elsewhere", filepath.Join(root, "result")); err != nil {
 		t.Fatal(err)
 	}
-	if !onlyRegenerable(root, "site-dist/\nresult-web\n") {
+	if !onlyRegenerable(root, []string{"site-dist/", "result-web"}) {
 		t.Fatal("site build and nix out-link should be regenerable")
 	}
-	if onlyRegenerable(root, "result\n") {
+	if onlyRegenerable(root, []string{"result"}) {
 		t.Fatal("a result link outside /nix/store is user content")
 	}
-	if onlyRegenerable(root, "dist/\n") {
+	if onlyRegenerable(root, []string{"dist/"}) {
 		t.Fatal("dist can hold evidence and must stay protected")
 	}
 }
@@ -223,76 +223,182 @@ func TestDetachedWorktreeIsJudgedByHead(t *testing.T) {
 
 func TestRegenerableAncestorCoversListedFiles(t *testing.T) {
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".rumdl_cache", "0.1.94"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// Git lists a partly tracked cache's files one by one.
-	if !onlyRegenerable(root, ".rumdl_cache/CACHEDIR.TAG\n.rumdl_cache/0.1.94/\n") {
+	if !onlyRegenerable(root, []string{".rumdl_cache/CACHEDIR.TAG", ".rumdl_cache/0.1.94/"}) {
 		t.Fatal("files inside a regenerable cache should be regenerable")
 	}
-	if onlyRegenerable(root, "notes/CACHEDIR.TAG\n") {
+	if onlyRegenerable(root, []string{"notes/CACHEDIR.TAG"}) {
 		t.Fatal("a file outside any cache directory is user content")
 	}
 }
 
-func TestDeclaredIgnoredDirectoriesNeedTheirOwnAge(t *testing.T) {
+func TestDeclaredPathsAreExactAndAlwaysCarryTheirAge(t *testing.T) {
 	root := t.TempDir()
-	for _, dir := range []string{"apps/web/dist/assets", "keep"} {
+	for _, dir := range []string{"apps/web/dist/assets", "src/build", "keep", "dist/target"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	declared := map[string]bool{"dist": true}
-	ok, uses := classifyIgnored(root, "apps/web/dist/\ntarget/\n", RegenerableDirs, declared)
-	if !ok || !uses {
-		t.Fatalf("declared dist = ok %v uses %v", ok, uses)
+	if err := os.WriteFile(filepath.Join(root, "src/build/runbook.md"), []byte("hand written"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	ok, uses = classifyIgnored(root, "target/\n", RegenerableDirs, declared)
-	if !ok || uses {
+	declared := []string{"apps/web/dist", "build", "dist"}
+	if ok, uses := classifyIgnored(root, []string{"apps/web/dist/", "target/"}, true, declared); !ok || !uses {
+		t.Fatalf("declared path = ok %v uses %v", ok, uses)
+	}
+	if ok, uses := classifyIgnored(root, []string{"target/"}, true, declared); !ok || uses {
 		t.Fatalf("regenerable only = ok %v uses %v", ok, uses)
 	}
-	if ok, _ := classifyIgnored(root, "apps/web/dist/\nprivate-data\n", RegenerableDirs, declared); ok {
-		t.Fatal("undeclared ignored files must still preserve the tree")
+	// A declared name at another depth is not the declared path.
+	if ok, _ := classifyIgnored(root, []string{"src/build/"}, true, declared); ok {
+		t.Fatal("src/build must not match the declared top-level build")
+	}
+	if ok, _ := classifyIgnored(root, []string{"src/build/handoff.local"}, true, declared); ok {
+		t.Fatal("a file below src/build must not match the declared top-level build")
+	}
+	// A regenerable match inside a declared path still needs the longer age.
+	if ok, uses := classifyIgnored(root, []string{"dist/target/"}, true, declared); !ok || !uses {
+		t.Fatalf("regenerable inside declared = ok %v uses %v", ok, uses)
+	}
+	// An untracked parent holding a declared path is walked, and counts.
+	if ok, uses := classifyIgnored(root, []string{"apps/"}, true, declared); !ok || !uses {
+		t.Fatalf("parent of declared = ok %v uses %v", ok, uses)
 	}
 	if err := os.WriteFile(filepath.Join(root, "keep", "f"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := classifyIgnored(root, "keep/\n", RegenerableDirs, declared); ok {
+	if ok, _ := classifyIgnored(root, []string{"keep/"}, true, declared); ok {
 		t.Fatal("an untracked directory with real files must preserve the tree")
 	}
-
-	ctx := context.Background()
-	f := newWorktreeFixture(t)
-	if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"), []byte("dist/\n"), 0o644); err != nil {
+	if ok, _ := classifyIgnored(root, []string{"apps/web/dist/", "private-data"}, true, declared); ok {
+		t.Fatal("undeclared ignored files must still preserve the tree")
+	}
+	// Leading spaces are significant: " build/" is not "build/".
+	if ok, _ := classifyIgnored(root, []string{" build/"}, true, declared); ok {
+		t.Fatal("a path with a leading space must not match a declared path")
+	}
+	// Declarations alone do not enable the regenerable Nix out-link exception.
+	if err := os.Symlink("/nix/store/0000000000000000000000000000000a-x", filepath.Join(root, "result")); err != nil {
 		t.Fatal(err)
 	}
-	tree, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", "built", CreateOptions{From: "origin/main"})
+	if ok, _ := classifyIgnored(root, []string{"result"}, false, declared); ok {
+		t.Fatal("a Nix out-link needs --prune-regenerable")
+	}
+	// Symlinks inside a walked directory count as content, never followed.
+	if err := os.MkdirAll(filepath.Join(root, "linkdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "apps"), filepath.Join(root, "linkdir", "apps")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := classifyIgnored(root, []string{"linkdir/"}, true, declared); ok {
+		t.Fatal("a symlink inside a walked directory must preserve the tree")
+	}
+}
+
+// settledAge ages a tree and then its refreshed index: Git rewrites the
+// index once it sees the changed file times, which would otherwise read as
+// fresh activity.
+func settledAge(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	ageTree(t, path, age)
+	if err := exec.Command("git", "-C", path, "status", "--porcelain").Run(); err != nil {
+		t.Fatal(err)
+	}
+	ageTree(t, path, age)
+	if err := exec.Command("git", "-C", path, "status", "--porcelain").Run(); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, err := exec.Command("git", "-C", path, "rev-parse", "--absolute-git-dir").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(tree, "dist"), 0o755); err != nil {
+	// Newer than every file, or Git treats entries as racily clean and
+	// rewrites the index again on the next status.
+	stamp := time.Now().Add(-age + time.Minute)
+	if err := os.Chtimes(filepath.Join(string(gitDir[:len(gitDir)-1]), "index"), stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tree, "dist", "bundle.js"), []byte("x"), 0o644); err != nil {
+}
+
+func TestDeclaredIgnoredContentThroughGC(t *testing.T) {
+	ctx := context.Background()
+	f := newWorktreeFixture(t)
+	if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"),
+		[]byte("dist/\nbuild/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opts := GCOptions{PruneRegenerable: true, PruneIgnored: []string{"dist"}, PruneIgnoredMinAge: 14 * 24 * time.Hour}
-	if got := gcContentGuard(ctx, tree, 7, opts); got != "skip: declared ignored content too young" {
-		t.Fatalf("young declared content = %q", got)
+	mk := func(name string, dirs ...string) string {
+		path, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", name, CreateOptions{From: "origin/main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range dirs {
+			if err := os.MkdirAll(filepath.Join(path, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, dir, "out"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
 	}
-	if got := gcContentGuard(ctx, tree, 14, opts); got != "" {
-		t.Fatalf("aged declared content = %q", got)
+	week := 7 * 24 * time.Hour
+	opts := GCOptions{MinAge: week, PruneRegenerable: true, PruneIgnored: []string{"dist"}, PruneIgnoredMinAge: 2 * week}
+	young := mk("young", "dist")
+	old := mk("old", "dist")
+	nested := mk("nested", "src/build")
+	late := mk("late")
+	settledAge(t, young, 10*24*time.Hour)
+	settledAge(t, old, 20*24*time.Hour)
+	settledAge(t, nested, 20*24*time.Hour)
+	settledAge(t, late, 20*24*time.Hour)
+
+	plan, err := PlanGC(ctx, f.wtRoot, f.repos(), "", opts)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := gcContentGuard(ctx, tree, 30, GCOptions{PruneRegenerable: true}); got != "skip: ignored content" {
-		t.Fatalf("undeclared dist = %q", got)
+	for key, want := range map[string]string{
+		"alpha/young":  "skip: declared ignored content too young",
+		"alpha/old":    "remove",
+		"alpha/nested": "skip: ignored content",
+		"alpha/late":   "remove",
+	} {
+		if got := gotByEntry(plan, key); got != want {
+			t.Fatalf("plan %s = %q, want %q", key, got, want)
+		}
+	}
+	// Declared content created after planning refreshes the idle time that
+	// RunGC rechecks immediately before removal.
+	if err := os.MkdirAll(filepath.Join(late, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	done, err := RunGC(ctx, f.wtRoot, f.repos(), "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gotByEntry(done, "alpha/old"); got != "remove" {
+		t.Fatalf("run old = %q", got)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("aged declared tree was not removed")
+	}
+	if got := gotByEntry(done, "alpha/late"); got == "remove" {
+		t.Fatal("tree with declared content created after planning was removed")
+	}
+	if _, err := os.Stat(filepath.Join(nested, "src/build/out")); err != nil {
+		t.Fatal("src/build content must survive")
+	}
+	if _, err := PlanGC(ctx, f.wtRoot, f.repos(), "", GCOptions{PruneIgnored: []string{"."}}); err == nil {
+		t.Fatal("invalid declared path accepted at the GC entry point")
 	}
 }
 
 func TestValidatePruneIgnored(t *testing.T) {
-	if err := ValidatePruneIgnored([]string{"dist", ".lab", "gen"}); err != nil {
+	if err := ValidatePruneIgnored([]string{"dist", ".lab", "apps/control-worker/build"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", ".", "..", ".git", "a/b", "*", "di?t"} {
+	for _, bad := range []string{"", ".", "..", ".git", "a/../b", "/abs", "a/", "./a", "*", "di?t", "a/.git/b"} {
 		if ValidatePruneIgnored([]string{bad}) == nil {
 			t.Fatalf("%q accepted", bad)
 		}

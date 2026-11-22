@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -112,23 +113,32 @@ type GCOptions struct {
 	// regenerable dependency or build cache directory (RegenerableDirs).
 	// Other ignored files still preserve the worktree.
 	PruneRegenerable bool
-	// PruneIgnored names further ignored directories (base names) that the
-	// workspace owner declares disposable once a task is merged, such as
-	// build outputs or local evidence. Unlike RegenerableDirs they may hold
-	// content no build recreates, so a tree that holds any of them is only
-	// removed after PruneIgnoredMinAge.
+	// PruneIgnored lists repository-relative directory paths (exact, no
+	// globs) whose ignored content the workspace owner declares disposable
+	// once a task is merged, such as build outputs or local evidence. Unlike
+	// RegenerableDirs they may hold content no build recreates, so a tree
+	// with ignored content at or below one of them is only removed after
+	// PruneIgnoredMinAge.
 	PruneIgnored []string
 	// PruneIgnoredMinAge is the idle time a tree holding PruneIgnored content
 	// needs; below MinAge it is raised to MinAge.
 	PruneIgnoredMinAge time.Duration
 }
 
-// ValidatePruneIgnored rejects names that are not plain directory base names.
-func ValidatePruneIgnored(names []string) error {
-	for _, name := range names {
-		if name == "" || name == "." || name == ".." || name == ".git" ||
-			strings.ContainsAny(name, "/\\*?[") {
-			return fmt.Errorf("invalid --prune-ignored directory name %q", name)
+// ValidatePruneIgnored rejects paths that are not clean, relative,
+// repository-internal directory paths.
+func ValidatePruneIgnored(paths []string) error {
+	for _, path := range paths {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		bad := path == "" || clean != path || clean == "." || filepath.IsAbs(path) ||
+			strings.ContainsAny(path, "\\*?[\x00\n")
+		for _, part := range strings.Split(clean, "/") {
+			if part == ".." || part == ".git" {
+				bad = true
+			}
+		}
+		if bad {
+			return fmt.Errorf("invalid --prune-ignored-path %q: need a clean repository-relative directory path", path)
 		}
 	}
 	return nil
@@ -402,6 +412,9 @@ func PlanGC(ctx context.Context, root string, repos []Repo, project string, opts
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidatePruneIgnored(opts.PruneIgnored); err != nil {
+		return nil, err
+	}
 	live := liveProcessPaths()
 	actions := make([]Action, 0)
 	for _, e := range entries {
@@ -447,9 +460,22 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 		if actions[i].Action != "remove" {
 			continue
 		}
-		// Recheck ignored content before Remove: Git deliberately ignores it
-		// when deciding whether a worktree is clean enough to delete.
-		if reason := gcContentGuard(ctx, actions[i].Entry.Path, actions[i].Entry.AgeDays, opts); reason != "" {
+		entry := actions[i].Entry
+		// Remove resolves project/name again; delete only the exact checkout
+		// that passed the checks.
+		if resolved, err := resolveTaskPath(TaskRoots(root), entry.Project, entry.Name); err != nil || resolved != entry.Path {
+			actions[i].Action = "skip: ambiguous path"
+			continue
+		}
+		// Recheck ignored content and idle time before Remove: Git ignores
+		// ignored files when deciding whether a worktree is clean enough to
+		// delete, and content created since planning refreshes the age.
+		age := ageDays(entry.Path)
+		if time.Duration(age)*24*time.Hour < opts.MinAge {
+			actions[i].Action = "skip: too young"
+			continue
+		}
+		if reason := gcContentGuard(ctx, entry.Path, age, opts); reason != "" {
 			actions[i].Action = reason
 			continue
 		}
@@ -467,23 +493,15 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 // files may be unique user data; only an explicit lifecycle owner may retire
 // them. Submodule worktrees need their own teardown and are never forced.
 func gcContentGuard(ctx context.Context, path string, ageDays int, opts GCOptions) string {
-	ignored, err := gitx.Out(ctx, path, "git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
+	ignored, err := ignoredEntries(ctx, path)
 	if err != nil {
 		return "skip: cannot inspect ignored files"
 	}
-	if ignored != "" {
+	if len(ignored) > 0 {
 		if !opts.PruneRegenerable && len(opts.PruneIgnored) == 0 {
 			return "skip: ignored content"
 		}
-		regenerable := map[string]bool{}
-		if opts.PruneRegenerable {
-			regenerable = RegenerableDirs
-		}
-		declared := map[string]bool{}
-		for _, name := range opts.PruneIgnored {
-			declared[name] = true
-		}
-		ok, usesDeclared := classifyIgnored(path, ignored, regenerable, declared)
+		ok, usesDeclared := classifyIgnored(path, ignored, opts.PruneRegenerable, opts.PruneIgnored)
 		if !ok {
 			return "skip: ignored content"
 		}
@@ -637,63 +655,101 @@ func isMerged(ctx context.Context, repo, branch, head, defaultBranch string) boo
 	return strings.TrimSpace(strings.SplitN(merged, "\n", 2)[0]) == upstreamTree
 }
 
+// ignoredEntries lists `git ls-files --others --ignored --directory` entries
+// byte for byte (NUL-separated): trimming could turn " build/" into "build/".
+func ignoredEntries(ctx context.Context, path string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var entries []string
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
+}
+
 // onlyRegenerable reports whether every ignored entry is regenerable cache
-// content (RegenerableDirs).
-func onlyRegenerable(root, ignored string) bool {
-	ok, _ := classifyIgnored(root, ignored, RegenerableDirs, nil)
+// content (RegenerableDirs) or a Nix out-link.
+func onlyRegenerable(root string, ignored []string) bool {
+	ok, _ := classifyIgnored(root, ignored, true, nil)
 	return ok
 }
 
-// classifyIgnored reports whether every `ls-files --ignored --directory` entry
-// under root lies in a regenerable or declared directory, or is a Nix
-// out-link, and whether any entry needed a declared directory. An entry
-// qualifies when any component of its path names such a directory: Git lists
-// the files of a partly tracked cache (.rumdl_cache/CACHEDIR.TAG) one by one.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+"/")
+}
+
+// classifyIgnored reports whether every ignored entry under root is
+// authorized for removal and whether any entry overlaps a declared path.
+//
+// An entry is authorized when it lies at or below a declared path, or (with
+// regenerable) when a component of its path is a RegenerableDirs name (Git
+// lists a partly tracked cache's files one by one) or it is a Nix out-link.
 // Git also lists an untracked directory holding only ignored content (web/
-// around web/node_modules/); such a directory qualifies only when each file
-// in it lies below a regenerable or declared directory.
-func classifyIgnored(root, ignored string, regenerable, declared map[string]bool) (ok, usesDeclared bool) {
-	match := func(name string) bool {
-		if regenerable[name] {
-			return true
+// around web/node_modules/); its files must each lie below an authorized
+// directory. Symlinks are never followed and count as files. usesDeclared
+// is set for any overlap with a declared path, whether or not a regenerable
+// match also authorizes the entry, so the longer age always applies.
+func classifyIgnored(root string, ignored []string, regenerable bool, declared []string) (ok, usesDeclared bool) {
+	cached := func(rel string) bool {
+		if !regenerable {
+			return false
 		}
-		if declared[name] {
-			usesDeclared = true
-			return true
-		}
-		return false
-	}
-	ancestor := func(entry string) bool {
-		for _, part := range strings.Split(filepath.ToSlash(entry), "/") {
-			if regenerable[part] {
-				return true
-			}
-		}
-		for _, part := range strings.Split(filepath.ToSlash(entry), "/") {
-			if match(part) {
+		for _, part := range strings.Split(rel, "/") {
+			if RegenerableDirs[part] {
 				return true
 			}
 		}
 		return false
 	}
-	for _, line := range strings.Split(strings.TrimSpace(ignored), "\n") {
-		if !strings.HasSuffix(line, "/") {
-			if isNixOutLink(filepath.Join(root, line)) || ancestor(filepath.Dir(line)) {
+	for _, line := range ignored {
+		rel := strings.TrimSuffix(line, "/")
+		isDir := strings.HasSuffix(line, "/")
+		if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "../") {
+			return false, usesDeclared
+		}
+		authorized := false
+		for _, d := range declared {
+			if within(rel, d) {
+				authorized = true
+			}
+			if within(rel, d) || within(d, rel) {
+				usesDeclared = true
+			}
+		}
+		if authorized || cached(rel) {
+			continue
+		}
+		if !isDir {
+			if regenerable && isNixOutLink(filepath.Join(root, rel)) {
 				continue
 			}
 			return false, usesDeclared
 		}
-		entry := strings.TrimSuffix(line, "/")
-		if ancestor(entry) {
-			continue
-		}
 		walkOK := true
-		err := filepath.WalkDir(filepath.Join(root, entry), func(p string, d os.DirEntry, err error) error {
+		base := filepath.Join(root, rel)
+		err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
+			sub, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				return relErr
+			}
+			sub = filepath.ToSlash(sub)
 			if d.IsDir() {
-				if p != filepath.Join(root, entry) && match(d.Name()) {
+				for _, decl := range declared {
+					if within(sub, decl) {
+						usesDeclared = true
+						return filepath.SkipDir
+					}
+				}
+				if p != base && cached(sub) {
 					return filepath.SkipDir
 				}
 				return nil

@@ -226,11 +226,12 @@ this is a dry run. Sessions and stable checkouts are never candidates. Locked
 trees, submodules, trees a live process uses as cwd or holds open (where /proc
 is available), and ignored content are preserved; --prune-regenerable accepts
 ignored content made only of dependency and build cache directories
-(node_modules, target, __pycache__ and similar). --prune-ignored NAME
-(repeatable) additionally accepts ignored directories with that base name, such
-as build outputs or local evidence the workspace owner declares disposable once
-merged; a tree holding any of them needs --prune-ignored-min-age idle time
-(at least --min-age). Stop the owning task before
+(node_modules, target, __pycache__ and similar). --prune-ignored-path PATH
+(repeatable) additionally accepts ignored content at or below that exact
+repository-relative directory, such as build outputs or local evidence the
+workspace owner declares disposable once merged; a tree holding any of it
+needs --prune-ignored-min-age idle time (at least --min-age). Stop the owning
+task before
 applying GC. Partial removal failures are printed and return a nonzero status.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -280,8 +281,8 @@ applying GC. Partial removal failures are printed and return a nonzero status.`,
 	}
 	c.Flags().StringVar(&projectName, "project", "", "limit GC to one registered project")
 	c.Flags().BoolVar(&regenerable, "prune-regenerable", false, "accept ignored content made only of dependency and build cache directories")
-	c.Flags().StringArrayVar(&pruneIgnored, "prune-ignored", nil, "also accept ignored directories with this base name (repeatable)")
-	c.Flags().DurationVar(&ignoredAge, "prune-ignored-min-age", 0, "minimum age for a tree holding --prune-ignored content (at least --min-age)")
+	c.Flags().StringArrayVar(&pruneIgnored, "prune-ignored-path", nil, "also accept ignored content at or below this repository-relative directory (repeatable)")
+	c.Flags().DurationVar(&ignoredAge, "prune-ignored-min-age", 0, "minimum age for a tree holding --prune-ignored-path content (at least --min-age)")
 	c.Flags().DurationVar(&minAge, "min-age", 24*time.Hour, "minimum worktree age accepted for removal")
 	c.Flags().BoolVar(&deleteBranch, "delete-branch", false, "delete the local branch after removing the worktree")
 	c.Flags().BoolVar(&yes, "yes", false, "actually remove instead of dry-run")
