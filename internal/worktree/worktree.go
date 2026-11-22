@@ -133,12 +133,14 @@ func ValidatePruneIgnored(paths []string) error {
 		bad := path == "" || clean != path || clean == "." || filepath.IsAbs(path) ||
 			strings.ContainsAny(path, "\\*?[\x00\n")
 		for _, part := range strings.Split(clean, "/") {
-			if part == ".." || part == ".git" {
+			// A cache directory is already disposable as a whole; a
+			// declaration inside one would only blur which age applies.
+			if part == ".." || part == ".git" || RegenerableDirs[part] {
 				bad = true
 			}
 		}
 		if bad {
-			return fmt.Errorf("invalid --prune-ignored-path %q: need a clean repository-relative directory path", path)
+			return fmt.Errorf("invalid --prune-ignored-path %q: need a clean repository-relative directory path outside cache directories", path)
 		}
 	}
 	return nil

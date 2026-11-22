@@ -228,7 +228,8 @@ is available), and ignored content are preserved; --prune-regenerable accepts
 ignored content made only of dependency and build cache directories
 (node_modules, target, __pycache__ and similar). --prune-ignored-path PATH
 (repeatable) additionally accepts ignored content at or below that exact
-repository-relative directory, such as build outputs or local evidence the
+repository-relative directory (outside cache directories such as
+node_modules or target), such as build outputs or local evidence the
 workspace owner declares disposable once merged; a tree holding any of it
 needs --prune-ignored-min-age idle time (at least --min-age). Stop the owning
 task before

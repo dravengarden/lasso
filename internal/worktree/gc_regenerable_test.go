@@ -471,7 +471,7 @@ func TestValidatePruneIgnored(t *testing.T) {
 	if err := ValidatePruneIgnored([]string{"dist", ".lab", "apps/control-worker/build"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", ".", "..", ".git", "a/../b", "/abs", "a/", "./a", "*", "di?t", "a/.git/b"} {
+	for _, bad := range []string{"", ".", "..", ".git", "a/../b", "/abs", "a/", "./a", "*", "di?t", "a/.git/b", "node_modules/pkg/dist", "target"} {
 		if ValidatePruneIgnored([]string{bad}) == nil {
 			t.Fatalf("%q accepted", bad)
 		}
