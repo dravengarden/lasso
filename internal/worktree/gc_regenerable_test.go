@@ -220,3 +220,81 @@ func TestDetachedWorktreeIsJudgedByHead(t *testing.T) {
 		t.Fatal("detached worktree with an unlanded commit was removed")
 	}
 }
+
+func TestRegenerableAncestorCoversListedFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".rumdl_cache", "0.1.94"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Git lists a partly tracked cache's files one by one.
+	if !onlyRegenerable(root, ".rumdl_cache/CACHEDIR.TAG\n.rumdl_cache/0.1.94/\n") {
+		t.Fatal("files inside a regenerable cache should be regenerable")
+	}
+	if onlyRegenerable(root, "notes/CACHEDIR.TAG\n") {
+		t.Fatal("a file outside any cache directory is user content")
+	}
+}
+
+func TestDeclaredIgnoredDirectoriesNeedTheirOwnAge(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"apps/web/dist/assets", "keep"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	declared := map[string]bool{"dist": true}
+	ok, uses := classifyIgnored(root, "apps/web/dist/\ntarget/\n", RegenerableDirs, declared)
+	if !ok || !uses {
+		t.Fatalf("declared dist = ok %v uses %v", ok, uses)
+	}
+	ok, uses = classifyIgnored(root, "target/\n", RegenerableDirs, declared)
+	if !ok || uses {
+		t.Fatalf("regenerable only = ok %v uses %v", ok, uses)
+	}
+	if ok, _ := classifyIgnored(root, "apps/web/dist/\nprivate-data\n", RegenerableDirs, declared); ok {
+		t.Fatal("undeclared ignored files must still preserve the tree")
+	}
+	if err := os.WriteFile(filepath.Join(root, "keep", "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := classifyIgnored(root, "keep/\n", RegenerableDirs, declared); ok {
+		t.Fatal("an untracked directory with real files must preserve the tree")
+	}
+
+	ctx := context.Background()
+	f := newWorktreeFixture(t)
+	if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"), []byte("dist/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tree, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", "built", CreateOptions{From: "origin/main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "dist", "bundle.js"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := GCOptions{PruneRegenerable: true, PruneIgnored: []string{"dist"}, PruneIgnoredMinAge: 14 * 24 * time.Hour}
+	if got := gcContentGuard(ctx, tree, 7, opts); got != "skip: declared ignored content too young" {
+		t.Fatalf("young declared content = %q", got)
+	}
+	if got := gcContentGuard(ctx, tree, 14, opts); got != "" {
+		t.Fatalf("aged declared content = %q", got)
+	}
+	if got := gcContentGuard(ctx, tree, 30, GCOptions{PruneRegenerable: true}); got != "skip: ignored content" {
+		t.Fatalf("undeclared dist = %q", got)
+	}
+}
+
+func TestValidatePruneIgnored(t *testing.T) {
+	if err := ValidatePruneIgnored([]string{"dist", ".lab", "gen"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", ".", "..", ".git", "a/b", "*", "di?t"} {
+		if ValidatePruneIgnored([]string{bad}) == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}

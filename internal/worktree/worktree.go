@@ -112,6 +112,26 @@ type GCOptions struct {
 	// regenerable dependency or build cache directory (RegenerableDirs).
 	// Other ignored files still preserve the worktree.
 	PruneRegenerable bool
+	// PruneIgnored names further ignored directories (base names) that the
+	// workspace owner declares disposable once a task is merged, such as
+	// build outputs or local evidence. Unlike RegenerableDirs they may hold
+	// content no build recreates, so a tree that holds any of them is only
+	// removed after PruneIgnoredMinAge.
+	PruneIgnored []string
+	// PruneIgnoredMinAge is the idle time a tree holding PruneIgnored content
+	// needs; below MinAge it is raised to MinAge.
+	PruneIgnoredMinAge time.Duration
+}
+
+// ValidatePruneIgnored rejects names that are not plain directory base names.
+func ValidatePruneIgnored(names []string) error {
+	for _, name := range names {
+		if name == "" || name == "." || name == ".." || name == ".git" ||
+			strings.ContainsAny(name, "/\\*?[") {
+			return fmt.Errorf("invalid --prune-ignored directory name %q", name)
+		}
+	}
+	return nil
 }
 
 // RegenerableDirs are ignored directory names whose contents a package manager
@@ -405,7 +425,7 @@ func PlanGC(ctx context.Context, root string, repos []Repo, project string, opts
 		case inUse(live, e.Path):
 			actions = append(actions, Action{Entry: e, Action: "skip: in use"})
 		default:
-			reason := gcContentGuard(ctx, e.Path, opts.PruneRegenerable)
+			reason := gcContentGuard(ctx, e.Path, e.AgeDays, opts)
 			if reason == "" {
 				reason = "remove"
 			}
@@ -429,7 +449,7 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 		}
 		// Recheck ignored content before Remove: Git deliberately ignores it
 		// when deciding whether a worktree is clean enough to delete.
-		if reason := gcContentGuard(ctx, actions[i].Entry.Path, opts.PruneRegenerable); reason != "" {
+		if reason := gcContentGuard(ctx, actions[i].Entry.Path, actions[i].Entry.AgeDays, opts); reason != "" {
 			actions[i].Action = reason
 			continue
 		}
@@ -446,13 +466,34 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 // GC has no knowledge of build artifacts or live runtime ownership. Ignored
 // files may be unique user data; only an explicit lifecycle owner may retire
 // them. Submodule worktrees need their own teardown and are never forced.
-func gcContentGuard(ctx context.Context, path string, pruneRegenerable bool) string {
+func gcContentGuard(ctx context.Context, path string, ageDays int, opts GCOptions) string {
 	ignored, err := gitx.Out(ctx, path, "git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
 	if err != nil {
 		return "skip: cannot inspect ignored files"
 	}
-	if ignored != "" && !(pruneRegenerable && onlyRegenerable(path, ignored)) {
-		return "skip: ignored content"
+	if ignored != "" {
+		if !opts.PruneRegenerable && len(opts.PruneIgnored) == 0 {
+			return "skip: ignored content"
+		}
+		regenerable := map[string]bool{}
+		if opts.PruneRegenerable {
+			regenerable = RegenerableDirs
+		}
+		declared := map[string]bool{}
+		for _, name := range opts.PruneIgnored {
+			declared[name] = true
+		}
+		ok, usesDeclared := classifyIgnored(path, ignored, regenerable, declared)
+		if !ok {
+			return "skip: ignored content"
+		}
+		minAge := opts.PruneIgnoredMinAge
+		if minAge < opts.MinAge {
+			minAge = opts.MinAge
+		}
+		if usesDeclared && time.Duration(ageDays)*24*time.Hour < minAge {
+			return "skip: declared ignored content too young"
+		}
 	}
 	files, err := gitx.Out(ctx, path, "git", "ls-files", "--stage")
 	if err != nil {
@@ -596,42 +637,75 @@ func isMerged(ctx context.Context, repo, branch, head, defaultBranch string) boo
 	return strings.TrimSpace(strings.SplitN(merged, "\n", 2)[0]) == upstreamTree
 }
 
-// onlyRegenerable reports whether every `ls-files --ignored --directory`
-// entry under root is a RegenerableDirs directory. Git also lists an untracked
-// directory holding only ignored content (web/ around web/node_modules/); such
-// a directory qualifies only when each file in it lies below a regenerable
-// directory.
+// onlyRegenerable reports whether every ignored entry is regenerable cache
+// content (RegenerableDirs).
 func onlyRegenerable(root, ignored string) bool {
+	ok, _ := classifyIgnored(root, ignored, RegenerableDirs, nil)
+	return ok
+}
+
+// classifyIgnored reports whether every `ls-files --ignored --directory` entry
+// under root lies in a regenerable or declared directory, or is a Nix
+// out-link, and whether any entry needed a declared directory. An entry
+// qualifies when any component of its path names such a directory: Git lists
+// the files of a partly tracked cache (.rumdl_cache/CACHEDIR.TAG) one by one.
+// Git also lists an untracked directory holding only ignored content (web/
+// around web/node_modules/); such a directory qualifies only when each file
+// in it lies below a regenerable or declared directory.
+func classifyIgnored(root, ignored string, regenerable, declared map[string]bool) (ok, usesDeclared bool) {
+	match := func(name string) bool {
+		if regenerable[name] {
+			return true
+		}
+		if declared[name] {
+			usesDeclared = true
+			return true
+		}
+		return false
+	}
+	ancestor := func(entry string) bool {
+		for _, part := range strings.Split(filepath.ToSlash(entry), "/") {
+			if regenerable[part] {
+				return true
+			}
+		}
+		for _, part := range strings.Split(filepath.ToSlash(entry), "/") {
+			if match(part) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, line := range strings.Split(strings.TrimSpace(ignored), "\n") {
 		if !strings.HasSuffix(line, "/") {
-			if isNixOutLink(filepath.Join(root, line)) {
+			if isNixOutLink(filepath.Join(root, line)) || ancestor(filepath.Dir(line)) {
 				continue
 			}
-			return false
+			return false, usesDeclared
 		}
 		entry := strings.TrimSuffix(line, "/")
-		if RegenerableDirs[filepath.Base(entry)] {
+		if ancestor(entry) {
 			continue
 		}
-		ok := true
+		walkOK := true
 		err := filepath.WalkDir(filepath.Join(root, entry), func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() {
-				if RegenerableDirs[d.Name()] {
+				if p != filepath.Join(root, entry) && match(d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			ok = false
+			walkOK = false
 			return filepath.SkipAll
 		})
-		if err != nil || !ok {
-			return false
+		if err != nil || !walkOK {
+			return false, usesDeclared
 		}
 	}
-	return true
+	return true, usesDeclared
 }
 
 // ageDays is the idle time in days: since the newest modification of the
