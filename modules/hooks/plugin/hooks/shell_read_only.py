@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 
 
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
@@ -88,14 +87,193 @@ GIT_READ_ONLY = frozenset(
 )
 
 
-def shell_words(command: str) -> list[str] | None:
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION)
-        lexer.whitespace = " \t\r"
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
+SORT_READ_ONLY_SHORT = frozenset("bdfgiMhnRrVucCz")
+SORT_READ_ONLY_LONG = frozenset(
+    {
+        "--ignore-leading-blanks",
+        "--dictionary-order",
+        "--ignore-case",
+        "--general-numeric-sort",
+        "--human-numeric-sort",
+        "--ignore-nonprinting",
+        "--month-sort",
+        "--numeric-sort",
+        "--random-sort",
+        "--reverse",
+        "--version-sort",
+        "--unique",
+        "--check",
+        "--zero-terminated",
+        "--stable",
+    }
+)
+TREE_READ_ONLY_SHORT = frozenset("adfghipqsuxACDFN")
+TREE_READ_ONLY_VALUE_SHORT = frozenset({"-L", "-I", "-P"})
+
+
+def strip_shell_comments_and_continuations(source: str) -> str:
+    """Normalize Bash backslash-newline continuations and `#` comments.
+
+    Preserves command-ending newlines even when a comment ends with a trailing
+    backslash (Bash never treats `\\` inside a `#` comment as a continuation).
+    """
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    at_word_start = True
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                nxt = source[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = source[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            out.append(ch)
+            out.append(nxt)
+            at_word_start = False
+            i += 2
+            continue
+        if ch == "#" and at_word_start:
+            while i < n and source[i] != "\n":
+                i += 1
+            if i < n and source[i] == "\n":
+                out.append("\n")
+                at_word_start = True
+                i += 1
+            continue
+        out.append(ch)
+        if ch == "'":
+            in_single = True
+            at_word_start = False
+        elif ch == '"':
+            in_double = True
+            at_word_start = False
+        elif ch in " \t\r\n;&|()<>":
+            at_word_start = True
+        else:
+            at_word_start = False
+        i += 1
+    return "".join(out)
+
+
+def shell_tokens(command: str) -> list[tuple[str, bool]] | None:
+    """Lex a Bash command into `(token, is_operator)` pairs.
+
+    Preserves quoting so quoted literals such as `"<"` or `">"` are never
+    confused with shell redirection or command-boundary operators.
+    """
+    cleaned = strip_shell_comments_and_continuations(command)
+    tokens: list[tuple[str, bool]] = []
+    current: list[str] = []
+    has_word = False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(cleaned)
+
+    def flush_word() -> None:
+        nonlocal has_word
+        if has_word:
+            tokens.append(("".join(current), False))
+            current.clear()
+            has_word = False
+
+    while i < n:
+        ch = cleaned[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                current.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                nxt = cleaned[i + 1]
+                if nxt in {'"', "\\", "$", "`"}:
+                    current.append(nxt)
+                else:
+                    current.append(ch)
+                    current.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                current.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r":
+            flush_word()
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            current.append(cleaned[i + 1])
+            has_word = True
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            has_word = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            has_word = True
+            i += 1
+            continue
+        if ch in SHELL_PUNCTUATION:
+            flush_word()
+            if ch == "\n":
+                tokens.append(("\n", True))
+                i += 1
+                continue
+            if i + 1 < n and cleaned[i : i + 2] in {"&&", "||", ";;", ">>", "<<", "<&", ">&", "&>", ">|"}:
+                tokens.append((cleaned[i : i + 2], True))
+                i += 2
+                continue
+            tokens.append((ch, True))
+            i += 1
+            continue
+        current.append(ch)
+        has_word = True
+        i += 1
+    if in_single or in_double:
         return None
+    flush_word()
+    return tokens
+
+
+def shell_words(command: str) -> list[str] | None:
+    tokens = shell_tokens(command)
+    if tokens is None:
+        return None
+    return [word for word, _ in tokens]
 
 
 def git_read_only(words: list[str]) -> bool:
@@ -124,7 +302,19 @@ def git_read_only(words: list[str]) -> bool:
             ":" in argument for argument in arguments if not argument.startswith("--")
         )
     if subcommand in GIT_READ_ONLY:
-        return True
+        return not any(
+            argument == "--output" or argument.startswith("--output=")
+            for argument in arguments
+        )
+    if subcommand == "stash":
+        return (
+            len(arguments) >= 1
+            and arguments[0] in {"list", "show"}
+            and not any(
+                argument == "--output" or argument.startswith("--output=")
+                for argument in arguments[1:]
+            )
+        )
     if subcommand == "worktree":
         return not arguments or arguments[0] == "list"
     if subcommand == "remote":
@@ -158,25 +348,81 @@ def simple_command_read_only(words: list[str]) -> bool:
         return False
     if command == "rg" and any(word == "--pre" or word.startswith("--pre=") for word in words[1:]):
         return False
+    if command == "sort":
+        index = 1
+        while index < len(words):
+            word = words[index]
+            if word == "--":
+                break
+            if word == "-":
+                index += 1
+                continue
+            if word.startswith("--"):
+                if word not in SORT_READ_ONLY_LONG:
+                    return False
+                index += 1
+                continue
+            if word.startswith("-"):
+                flags = word[1:]
+                if flags in {"k", "t"}:
+                    if index + 1 >= len(words):
+                        return False
+                    index += 2
+                    continue
+                if flags.startswith(("k", "t")) and len(flags) > 1:
+                    index += 1
+                    continue
+                if not flags or any(ch not in SORT_READ_ONLY_SHORT for ch in flags):
+                    return False
+                index += 1
+                continue
+            index += 1
+        return True
+    if command == "tree":
+        index = 1
+        while index < len(words):
+            word = words[index]
+            if word == "--":
+                break
+            if word.startswith("--"):
+                if word not in {"--noreport", "--dirsfirst", "--gitignore"}:
+                    return False
+                index += 1
+                continue
+            if word.startswith("-") and word != "-":
+                if word in TREE_READ_ONLY_VALUE_SHORT:
+                    if index + 1 >= len(words):
+                        return False
+                    index += 2
+                    continue
+                flags = word[1:]
+                if not flags or any(ch not in TREE_READ_ONLY_SHORT for ch in flags):
+                    return False
+                index += 1
+                continue
+            index += 1
+        return True
     return True
 
 
 def shell_read_only(command: str) -> bool:
     if "$(" in command or "`" in command:
         return False
-    words = shell_words(command)
-    if words is None:
+    tokens = shell_tokens(command)
+    if tokens is None:
         return False
     current: list[str] = []
     index = 0
-    while index < len(words):
-        word = words[index]
-        if word in {"<", ">", ">>", "<&", ">&"}:
+    while index < len(tokens):
+        word, is_op = tokens[index]
+        if is_op and word in {"<", ">", ">>", "<&", ">&"}:
             if current and current[-1].isdigit():
                 current.pop()
-            if index + 1 >= len(words):
+            if index + 1 >= len(tokens):
                 return False
-            target = words[index + 1]
+            target, target_is_op = tokens[index + 1]
+            if target_is_op:
+                return False
             if word == "<":
                 index += 2
                 continue
@@ -187,9 +433,9 @@ def shell_read_only(command: str) -> bool:
                 index += 2
                 continue
             return False
-        if "<" in word or ">" in word:
+        if is_op and ("<" in word or ">" in word):
             return False
-        if word and all(character in SHELL_BOUNDARY for character in word):
+        if is_op and word and all(character in SHELL_BOUNDARY for character in word):
             if not simple_command_read_only(current):
                 return False
             current = []

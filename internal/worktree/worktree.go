@@ -30,6 +30,13 @@ const RootEnv = "LASSO_WORKTREE_ROOT"
 // LegacyRootEnv is accepted while Columbus instances migrate onto Lasso.
 const LegacyRootEnv = "COLUMBUS_WORKTREE_ROOT"
 
+// SessionRootEnv lists runtime-owned session worktree roots (separated by
+// os.PathListSeparator) so list and GC classify them as KindSession.
+const SessionRootEnv = "LASSO_SESSION_WORKTREE_ROOT"
+
+// LegacySessionRootEnv is accepted when SessionRootEnv is unset.
+const LegacySessionRootEnv = "COWBOY_MACHINE_WORKTREE_ROOT"
+
 // defaultRootName is the directory under $HOME used when RootEnv is unset
 // and kept as an extra classification root after a host override.
 const defaultRootName = "worktrees"
@@ -68,6 +75,7 @@ type Entry struct {
 	AgeDays       int    `json:"age_days"`
 	DefaultBranch string `json:"default_branch"`
 	Locked        bool   `json:"locked"`
+	Missing       bool   `json:"missing,omitempty"`
 }
 
 // Repo is a registered repository to scan. Project is the display owner;
@@ -205,6 +213,32 @@ func defaultHomeRoot() (string, error) {
 	return filepath.Join(home, defaultRootName), nil
 }
 
+// SessionRoots returns configured runtime-owned session worktree roots from
+// LASSO_SESSION_WORKTREE_ROOT (falling back to COWBOY_MACHINE_WORKTREE_ROOT).
+func SessionRoots() []string {
+	raw := strings.TrimSpace(os.Getenv(SessionRootEnv))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv(LegacySessionRootEnv))
+	}
+	if raw == "" {
+		return nil
+	}
+	var roots []string
+	for _, part := range filepath.SplitList(raw) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(part); err == nil {
+			part = abs
+		}
+		if !containsPath(roots, part) {
+			roots = append(roots, part)
+		}
+	}
+	return roots
+}
+
 // TaskRoots returns the create root plus the default $HOME/worktrees path
 // when they differ. Create uses Root(); list, remove, and GC treat a path
 // as KindTask if it lives under any of these roots so a host can move new
@@ -233,13 +267,32 @@ func containsPath(roots []string, candidate string) bool {
 	return false
 }
 
-func samePath(a, b string) bool {
-	aa, errA := filepath.Abs(a)
-	bb, errB := filepath.Abs(b)
-	if errA != nil || errB != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
+func canonicalPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
 	}
-	return aa == bb
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(p)
+}
+
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return canonicalPath(a) == canonicalPath(b)
+}
+
+func relWithin(root, path string) (string, bool) {
+	for _, pair := range [][2]string{{root, path}, {canonicalPath(root), canonicalPath(path)}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err == nil && rel != "." && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return rel, true
+		}
+	}
+	return "", false
 }
 
 // CanonicalPath returns <root>/<project>/<name>.
@@ -323,10 +376,18 @@ func List(ctx context.Context, root string, repos []Repo, project string) ([]Ent
 			return nil, fmt.Errorf("%s: git worktree list: %w", repo.Project, err)
 		}
 		roots := TaskRoots(root)
+		sessionRoots := SessionRoots()
 		for _, raw := range parsePorcelain(out) {
-			projectName, name, kind := classify(roots, raw.Path, repo.Stable, repo.Project)
+			projectName, name, kind := classify(roots, sessionRoots, raw.Path, repo.Stable, repo.Project)
 			if project != "" && projectName != project {
 				continue
+			}
+			missing := raw.Prunable || isMissingPath(raw.Path)
+			dirty := false
+			age := 0
+			if !missing {
+				dirty = isDirty(ctx, raw.Path)
+				age = ageDays(raw.Path)
 			}
 			entries = append(entries, Entry{
 				Project:       projectName,
@@ -336,11 +397,12 @@ func List(ctx context.Context, root string, repos []Repo, project string) ([]Ent
 				Repo:          repo.Repo,
 				Branch:        raw.Branch,
 				Head:          raw.Head,
-				Dirty:         isDirty(ctx, raw.Path),
+				Dirty:         dirty,
 				Merged:        isMerged(ctx, repo.Repo, raw.Branch, raw.Head, repo.DefaultBranch),
-				AgeDays:       ageDays(raw.Path),
+				AgeDays:       age,
 				DefaultBranch: repo.DefaultBranch,
 				Locked:        raw.Locked,
+				Missing:       missing,
 			})
 		}
 	}
@@ -417,44 +479,108 @@ func removeAt(ctx context.Context, repo, defaultBranch, path, name string, opts 
 
 // PlanGC returns GC decisions for canonical task worktrees without mutating
 // anything. RunGC performs the removals selected by the same rules.
+//
+// Non-task worktrees (stable, session, legacy) are filtered out before
+// computing dirty/merged/age state, and expensive merge-tree and full-tree age
+// checks run only when cheaper guards pass, preserving exact action decisions
+// without scanning the whole fleet.
 func PlanGC(ctx context.Context, root string, repos []Repo, project string, opts GCOptions) ([]Action, error) {
-	entries, err := List(ctx, root, repos, project)
-	if err != nil {
-		return nil, err
-	}
 	if err := ValidatePruneIgnored(opts.PruneIgnored); err != nil {
 		return nil, err
 	}
-	live := liveProcessPaths()
-	actions := make([]Action, 0)
-	for _, e := range entries {
-		if e.Kind != KindTask {
+	roots := TaskRoots(root)
+	sessionRoots := SessionRoots()
+	seen := make(map[string]bool)
+	type candidate struct {
+		entry Entry
+		raw   rawEntry
+	}
+	candidates := make([]candidate, 0)
+	for _, repo := range repos {
+		if repo.Repo == "" || seen[repo.Repo] {
 			continue
 		}
-		switch {
-		case ValidateName(e.Name) != nil:
+		seen[repo.Repo] = true
+
+		out, err := gitx.Out(ctx, repo.Repo, "git", "worktree", "list", "--porcelain")
+		if err != nil {
+			return nil, fmt.Errorf("%s: git worktree list: %w", repo.Project, err)
+		}
+		for _, raw := range parsePorcelain(out) {
+			projectName, name, kind := classify(roots, sessionRoots, raw.Path, repo.Stable, repo.Project)
+			if kind != KindTask {
+				continue
+			}
+			if project != "" && projectName != project {
+				continue
+			}
+			candidates = append(candidates, candidate{
+				entry: Entry{
+					Project:       projectName,
+					Name:          name,
+					Kind:          kind,
+					Path:          raw.Path,
+					Repo:          repo.Repo,
+					Branch:        raw.Branch,
+					Head:          raw.Head,
+					DefaultBranch: repo.DefaultBranch,
+					Locked:        raw.Locked,
+					Missing:       raw.Prunable || isMissingPath(raw.Path),
+				},
+				raw: raw,
+			})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].entry.Project != candidates[j].entry.Project {
+			return candidates[i].entry.Project < candidates[j].entry.Project
+		}
+		return candidates[i].entry.Name < candidates[j].entry.Name
+	})
+	live := liveProcessPaths()
+	actions := make([]Action, 0, len(candidates))
+	for _, c := range candidates {
+		e := c.entry
+		if ValidateName(e.Name) != nil {
 			// A tree nested below another task (for example a build checkout
 			// another repository created inside it) is not addressable by
 			// Remove; report it instead of failing every pass.
 			actions = append(actions, Action{Entry: e, Action: "skip: unsupported path"})
-		case e.Dirty:
-			actions = append(actions, Action{Entry: e, Action: "skip: dirty"})
-		case !e.Merged:
-			actions = append(actions, Action{Entry: e, Action: "skip: unmerged"})
-		case e.Locked:
-			actions = append(actions, Action{Entry: e, Action: "skip: locked"})
-		case time.Duration(e.AgeDays)*24*time.Hour < opts.MinAge:
-			actions = append(actions, Action{Entry: e, Action: "skip: too young"})
-		case inUse(live, e.Path):
-			actions = append(actions, Action{Entry: e, Action: "skip: in use"})
-		default:
-			days := e.AgeDays
-			reason := gcContentGuard(ctx, e.Path, func() int { return days }, opts)
-			if reason == "" {
-				reason = "remove"
-			}
-			actions = append(actions, Action{Entry: e, Action: reason})
+			continue
 		}
+		if e.Missing {
+			actions = append(actions, Action{Entry: e, Action: "skip: missing path"})
+			continue
+		}
+		e.Dirty = isDirty(ctx, e.Path)
+		if e.Dirty {
+			actions = append(actions, Action{Entry: e, Action: "skip: dirty"})
+			continue
+		}
+		e.Merged = isMerged(ctx, e.Repo, e.Branch, e.Head, e.DefaultBranch)
+		if !e.Merged {
+			actions = append(actions, Action{Entry: e, Action: "skip: unmerged"})
+			continue
+		}
+		if e.Locked {
+			actions = append(actions, Action{Entry: e, Action: "skip: locked"})
+			continue
+		}
+		e.AgeDays = ageDays(e.Path)
+		if time.Duration(e.AgeDays)*24*time.Hour < opts.MinAge {
+			actions = append(actions, Action{Entry: e, Action: "skip: too young"})
+			continue
+		}
+		if inUse(live, e.Path) {
+			actions = append(actions, Action{Entry: e, Action: "skip: in use"})
+			continue
+		}
+		days := e.AgeDays
+		reason := gcContentGuard(ctx, e.Path, func() int { return days }, opts)
+		if reason == "" {
+			reason = "remove"
+		}
+		actions = append(actions, Action{Entry: e, Action: reason})
 	}
 	return actions, nil
 }
@@ -481,19 +607,9 @@ func RunGC(ctx context.Context, root string, repos []Repo, project string, opts 
 		if gcBeforeRecheck != nil {
 			gcBeforeRecheck(entry)
 		}
-		// Recheck ignored content, then idle time, before removal: Git ignores
-		// ignored files when deciding whether a worktree is clean enough to
-		// delete, and content created since planning refreshes the age.
-		age := 0
-		reason := gcContentGuard(ctx, entry.Path, func() int { age = ageDays(entry.Path); return age }, opts)
-		if reason == "" {
-			if age == 0 {
-				age = ageDays(entry.Path)
-			}
-			if time.Duration(age)*24*time.Hour < opts.MinAge {
-				reason = "skip: too young"
-			}
-		}
+		// Revalidate registration, lock, missing state, live process use,
+		// ignored content, and idle time immediately before removal.
+		reason := revalidateBeforeRemove(ctx, entry, opts)
 		if reason != "" {
 			actions[i].Action = reason
 			continue
@@ -546,11 +662,59 @@ func gcContentGuard(ctx context.Context, path string, age func() int, opts GCOpt
 	return ""
 }
 
+func revalidateBeforeRemove(ctx context.Context, entry Entry, opts GCOptions) string {
+	if info, err := os.Stat(entry.Path); err != nil || !info.IsDir() {
+		return "skip: missing path"
+	}
+	out, err := gitx.Out(ctx, entry.Repo, "git", "worktree", "list", "--porcelain")
+	if err != nil {
+		return "skip: cannot inspect worktrees"
+	}
+	found := false
+	for _, raw := range parsePorcelain(out) {
+		if !samePath(raw.Path, entry.Path) {
+			continue
+		}
+		found = true
+		if raw.Prunable {
+			return "skip: missing path"
+		}
+		if raw.Locked {
+			return "skip: locked"
+		}
+		break
+	}
+	if !found {
+		return "skip: unregistered path"
+	}
+	if inUse(liveProcessPaths(), entry.Path) {
+		return "skip: in use"
+	}
+	age := 0
+	reason := gcContentGuard(ctx, entry.Path, func() int { age = ageDays(entry.Path); return age }, opts)
+	if reason != "" {
+		return reason
+	}
+	if age == 0 {
+		age = ageDays(entry.Path)
+	}
+	if time.Duration(age)*24*time.Hour < opts.MinAge {
+		return "skip: too young"
+	}
+	return ""
+}
+
+func isMissingPath(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 type rawEntry struct {
-	Path   string
-	Head   string
-	Branch string
-	Locked bool
+	Path     string
+	Head     string
+	Branch   string
+	Locked   bool
+	Prunable bool
 }
 
 func parsePorcelain(out string) []rawEntry {
@@ -561,6 +725,8 @@ func parsePorcelain(out string) []rawEntry {
 			switch {
 			case line == "locked" || strings.HasPrefix(line, "locked "):
 				e.Locked = true
+			case line == "prunable" || strings.HasPrefix(line, "prunable "):
+				e.Prunable = true
 			case strings.HasPrefix(line, "worktree "):
 				e.Path = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
 			case strings.HasPrefix(line, "HEAD "):
@@ -576,19 +742,27 @@ func parsePorcelain(out string) []rawEntry {
 	return entries
 }
 
-func classify(roots []string, path, stable, repoProject string) (project, name string, kind Kind) {
-	if path == stable {
+func classify(roots, sessionRoots []string, path, stable, repoProject string) (project, name string, kind Kind) {
+	if stable != "" && samePath(path, stable) {
 		return repoProject, "stable", KindStable
 	}
 	for _, root := range roots {
-		rel, err := filepath.Rel(root, path)
-		if err == nil && rel != "." && rel != ".." &&
-			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, ok := relWithin(root, path); ok {
 			parts := strings.Split(rel, string(filepath.Separator))
-			if len(parts) >= 2 {
-				return parts[0], strings.Join(parts[1:], "/"), KindTask
+			// Require the leading directory segment to match the owning repo so
+			// legacy worktrees placed under an old workspace name (e.g.
+			// worktrees/lasso/<task> belonging to Columbus) remain KindLegacy
+			// under their true repository instead of colliding with an external
+			// project of that name.
+			if len(parts) >= 2 && parts[0] == repoProject {
+				return repoProject, strings.Join(parts[1:], "/"), KindTask
 			}
 			return repoProject, filepath.Base(path), KindLegacy
+		}
+	}
+	for _, sroot := range sessionRoots {
+		if _, ok := relWithin(sroot, path); ok {
+			return repoProject, filepath.Base(path), KindSession
 		}
 	}
 	marker := string(filepath.Separator) + "cowboy-machine" + string(filepath.Separator) + "worktrees"

@@ -23,7 +23,10 @@ import sys
 from shell_read_only import shell_read_only, shell_words
 
 
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Delete|Update) File: (.+)$", re.MULTILINE)
+PATCH_FILE = re.compile(
+    r"^\*\*\* (?:(?:Add|Delete|Update) File|Move to): (.+)$",
+    re.MULTILINE,
+)
 
 
 def deny(reason: str) -> None:
@@ -95,6 +98,33 @@ def lasso_root() -> pathlib.Path:
     return pathlib.Path("/").resolve()
 
 
+@functools.cache
+def registered_primaries() -> frozenset[pathlib.Path]:
+    """Return resolved roots of the workspace and every registered external clone.
+
+    Resolving symlinks here also protects stable checkouts whose physical target
+    lives outside `<lasso_root>/projects/` (for example ZFS-aliased repos).
+    """
+    central = lasso_root()
+    primaries = {central}
+    defs_dir = central / "project-defs"
+    projects_dir = central / "projects"
+    try:
+        entries = list(defs_dir.iterdir())
+    except OSError:
+        return frozenset(primaries)
+    for entry in entries:
+        if not entry.is_dir() or not (entry / "project.toml").is_file():
+            continue
+        checkout = projects_dir / entry.name
+        try:
+            if checkout.exists():
+                primaries.add(checkout.resolve())
+        except OSError:
+            continue
+    return frozenset(primaries)
+
+
 def protected_primary(cwd: pathlib.Path) -> pathlib.Path | None:
     root_text = git(cwd, "rev-parse", "--show-toplevel")
     git_dir = git(cwd, "rev-parse", "--path-format=absolute", "--git-dir")
@@ -102,85 +132,172 @@ def protected_primary(cwd: pathlib.Path) -> pathlib.Path | None:
     if not root_text or not git_dir or not common_dir or git_dir != common_dir:
         return None
     root = pathlib.Path(root_text).resolve()
-    central = lasso_root()
-    if root == central:
+    if root in registered_primaries():
         return root
-    try:
-        relative = root.relative_to(central / "projects")
-    except ValueError:
-        return None
-    if not relative.parts:
-        return None
-    definition = central / "project-defs" / relative.parts[0] / "project.toml"
-    return root if definition.is_file() else None
+    return None
 
 
 @functools.cache
-def linked_worktrees() -> frozenset[pathlib.Path]:
-    """Return the Lasso repository's registered linked worktrees.
+def linked_worktrees_for(primary: pathlib.Path) -> frozenset[pathlib.Path]:
+    """Return live registered non-primary linked worktrees for a trusted primary.
 
-    The primary worktree is excluded: it is the stable checkout this hook
-    exists to protect. An unreadable or non-Git root yields an empty set, so
-    the guardrail keeps its previous behavior instead of failing open.
+    Disregards prunable rows and requires each listed worktree to have a live
+    `.git` file pointing to a private gitdir under `<primary>/.git/worktrees/`
+    whose `gitdir` backlink resolves back to that checkout.
     """
-    central = lasso_root()
-    listing = git(central, "worktree", "list", "--porcelain")
+    listing = git(primary, "worktree", "list", "--porcelain")
     if not listing:
         return frozenset()
-    prefix = "worktree "
+    worktrees_admin = (primary / ".git" / "worktrees").resolve()
     roots = set()
-    for line in listing.splitlines():
-        if not line.startswith(prefix):
+    for block in listing.split("\n\n"):
+        root_text = None
+        prunable = False
+        for line in block.splitlines():
+            if line.startswith("worktree "):
+                root_text = line[len("worktree ") :].strip()
+            elif line == "prunable" or line.startswith("prunable "):
+                prunable = True
+        if not root_text or prunable:
             continue
         try:
-            root = pathlib.Path(line[len(prefix) :]).resolve()
+            root = pathlib.Path(root_text).resolve()
         except OSError:
             continue
-        if root != central:
-            roots.add(root)
+        if root == primary:
+            continue
+        git_file = root / ".git"
+        if git_file.is_symlink() or not git_file.is_file():
+            continue
+        git_dir_text = git(root, "rev-parse", "--path-format=absolute", "--git-dir")
+        if not git_dir_text:
+            continue
+        try:
+            git_dir = pathlib.Path(git_dir_text).resolve()
+            if worktrees_admin not in git_dir.parents:
+                continue
+            backlink_raw = (git_dir / "gitdir").read_text().strip()
+            backlink = pathlib.Path(backlink_raw)
+            if not backlink.is_absolute():
+                backlink = git_dir / backlink
+            backlink_entry = backlink.parent.resolve() / backlink.name
+            if backlink_entry != git_file:
+                continue
+        except OSError:
+            continue
+        roots.add(root)
     return frozenset(roots)
+
+
+def linked_worktrees() -> frozenset[pathlib.Path]:
+    """Return the Lasso repository's registered linked worktrees."""
+    return linked_worktrees_for(lasso_root())
 
 
 def in_linked_worktree(candidate: pathlib.Path) -> bool:
     """Return whether a resolved path lives inside a registered linked worktree."""
-    return any(candidate == root or root in candidate.parents for root in linked_worktrees())
+    for root in linked_worktrees():
+        if candidate == root or root in candidate.parents:
+            # Never exempt the repository's Git admin directory.
+            if (root / ".git") in (candidate, *candidate.parents):
+                return False
+            return True
+    # Check registered external primaries directly so targets inside nested
+    # initialized submodules of a linked worktree keep their exemption.
+    central = lasso_root()
+    projects_dir = central / "projects"
+    external_primaries = {p for p in registered_primaries() if p != central}
+    matching_primaries = [
+        primary
+        for primary in external_primaries
+        if candidate == primary or primary in candidate.parents
+    ]
+    if matching_primaries:
+        for owner in matching_primaries:
+            for root in linked_worktrees_for(owner):
+                if candidate == root or root in candidate.parents:
+                    if (root / ".git") in (candidate, *candidate.parents):
+                        return False
+                    return True
+        return False
+    if projects_dir in candidate.parents:
+        probe = candidate if candidate.is_dir() else candidate.parent
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        common_text = git(probe, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if common_text:
+            common = pathlib.Path(common_text).resolve()
+            if common.name == ".git":
+                owner = common.parent.resolve()
+                if owner in external_primaries:
+                    for root in linked_worktrees_for(owner):
+                        if candidate == root or root in candidate.parents:
+                            if (root / ".git") in (candidate, *candidate.parents):
+                                return False
+                            return True
+    return False
 
 
-def protected_path(value: str, cwd: pathlib.Path) -> pathlib.Path | None:
-    candidate = pathlib.Path(value.strip().strip('"\''))
+def _match_protected_target(target: pathlib.Path) -> pathlib.Path | None:
+    if in_linked_worktree(target):
+        return None
+    for root in registered_primaries():
+        if target == root or root in target.parents:
+            return root
+    return None
+
+
+def protected_path(value: str, cwd: pathlib.Path, *, literal: bool = True) -> pathlib.Path | None:
+    raw = value if literal else value.strip().strip('"\'')
+    candidate = pathlib.Path(raw)
     if not candidate.is_absolute():
         candidate = cwd / candidate
+    targets: list[pathlib.Path] = []
+    # Check both the entry itself (resolved parent + basename, protecting
+    # symlinks inside a stable checkout pointing outside) and the fully
+    # resolved target (protecting external symlinks pointing inside).
     try:
-        candidate = candidate.resolve()
+        if candidate.name:
+            targets.append(candidate.parent.resolve() / candidate.name)
     except OSError:
-        return None
-    if in_linked_worktree(candidate):
-        return None
-    central = lasso_root()
-    if candidate == central or central in candidate.parents:
-        return central
+        return lasso_root()
+    try:
+        targets.append(candidate.resolve())
+    except OSError:
+        return lasso_root()
+    for target in targets:
+        if matched := _match_protected_target(target):
+            return matched
     return None
 
 
 def referenced_protected_path(command: str, cwd: pathlib.Path) -> pathlib.Path | None:
     words = shell_words(command)
     if words is None:
-        return protected_path(command, cwd)
-    roots = (lasso_root(),)
+        return protected_path(command, cwd, literal=False)
+    roots = registered_primaries()
     for root in roots:
         # Catch a protected path that shell splitting hid inside a larger token,
         # then re-check the whole token so a linked worktree keeps its exemption.
         for match in re.finditer(rf"{re.escape(str(root))}(?:/|(?=$|[\s\"';&|)]))", command):
             token = re.split(r"[\s\"';&|()]", command[match.start() :], maxsplit=1)[0]
-            if target := protected_path(token, cwd):
+            if target := protected_path(token, cwd, literal=False):
                 return target
+    has_nix = any(os.path.basename(word) == "nix" for word in words)
     for word in words:
         candidates = [word]
         if "=" in word:
             candidates.append(word.split("=", 1)[1])
+        if word.startswith("-") and not word.startswith("--") and "o" in word[1:]:
+            attached = word[1:].split("o", 1)[1]
+            if attached:
+                candidates.append(attached)
         for candidate in candidates:
-            if target := protected_path(candidate.split("#", 1)[0], cwd):
+            if target := protected_path(candidate, cwd, literal=True):
                 return target
+            if has_nix and "#" in candidate:
+                if target := protected_path(candidate.split("#", 1)[0], cwd, literal=True):
+                    return target
     return None
 
 
@@ -197,8 +314,12 @@ def inspect_payload(payload: object) -> str | None:
         return None
 
     stable = protected_primary(cwd)
-    if tool in {"Edit", "Write"}:
-        file_path = tool_input.get("file_path")
+    if tool in {"Edit", "Write", "NotebookEdit"}:
+        file_path = (
+            tool_input.get("notebook_path") or tool_input.get("file_path")
+            if tool == "NotebookEdit"
+            else tool_input.get("file_path")
+        )
         if not isinstance(file_path, str) or not file_path:
             return (
                 f"Could not determine the {tool} target path. Refusing to bypass "

@@ -8,6 +8,7 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       flake-utils,
       ...
@@ -40,6 +41,7 @@
           subPackages = [ "cmd/lasso" ];
           ldflags = [
             "-X github.com/dravengarden/lasso/internal/cli.Version=0.1.0"
+            "-X github.com/dravengarden/lasso/internal/cli.BuildRevision=${self.shortRev or self.dirtyShortRev or "dirty"}"
           ];
         };
 

@@ -8,9 +8,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"path/filepath"
+
 	"github.com/dravengarden/lasso/internal/cliformat"
 	"github.com/dravengarden/lasso/internal/config"
 	"github.com/dravengarden/lasso/internal/gitx"
+	"github.com/dravengarden/lasso/internal/modules"
 	"github.com/dravengarden/lasso/internal/ui"
 	"github.com/dravengarden/lasso/internal/worktree"
 )
@@ -67,6 +70,9 @@ func worktreeCreateCmd() *cobra.Command {
 				return err
 			}
 			if from == "" {
+				if repo.DefaultBranch == "" {
+					return fmt.Errorf("cannot determine default branch for %s; pass --from or run `git remote set-head origin --auto`", repo.Project)
+				}
 				from = "origin/" + repo.DefaultBranch
 			}
 			path, branchName, err := worktree.Create(cmd.Context(), repo.Repo, wtRoot, repo.Project, name, worktree.CreateOptions{
@@ -117,7 +123,11 @@ func worktreeListCmd() *cobra.Command {
 				}
 				repos = []worktree.Repo{repo}
 			} else {
-				repos = allWorktreeRepos(cmd.Context(), registry, root)
+				var allErr error
+				repos, allErr = allWorktreeRepos(cmd.Context(), registry, root)
+				if allErr != nil {
+					return allErr
+				}
 			}
 			entries, err := worktree.List(cmd.Context(), wtRoot, repos, projectFilter)
 			if err != nil {
@@ -252,7 +262,11 @@ applying GC. Partial removal failures are printed and return a nonzero status.`,
 				}
 				repos = []worktree.Repo{repo}
 			} else {
-				repos = allWorktreeRepos(cmd.Context(), registry, root)
+				var allErr error
+				repos, allErr = allWorktreeRepos(cmd.Context(), registry, root)
+				if allErr != nil {
+					return allErr
+				}
 			}
 			if err := worktree.ValidatePruneIgnored(pruneIgnored); err != nil {
 				return err
@@ -290,14 +304,61 @@ applying GC. Partial removal failures are printed and return a nonzero status.`,
 	return c
 }
 
+func workspaceProjectName(registry *config.Root, root, mainRoot string) (string, error) {
+	cfg, err := modules.LoadWorkspaceConfig(root)
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(cfg.Name)
+	if name == "" {
+		base := strings.ToLower(filepath.Base(mainRoot))
+		if config.IsProjectName(base) {
+			name = base
+		} else {
+			name = "workspace"
+		}
+	}
+	if !config.IsProjectName(name) {
+		return "", fmt.Errorf("invalid workspace name %q in %s", name, modules.WorkspaceFile)
+	}
+	if _, collides := registry.Projects[name]; collides {
+		return "", fmt.Errorf("workspace name %q collides with registered project project-defs/%s", name, name)
+	}
+	return name, nil
+}
+
+// workspaceDefaultBranch resolves the workspace repository's authoritative
+// upstream default branch from origin/HEAD. It returns "" when origin/HEAD is
+// absent or does not resolve to an existing remote-tracking ref so destructive
+// GC never guesses a merge target.
+func workspaceDefaultBranch(ctx context.Context, repo string) string {
+	ref, err := gitx.Out(ctx, repo, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return ""
+	}
+	ref = strings.TrimSpace(ref)
+	branch, ok := strings.CutPrefix(ref, "origin/")
+	if !ok || branch == "" {
+		return ""
+	}
+	if !gitx.RefExists(ctx, repo, "refs/remotes/origin/"+branch) {
+		return ""
+	}
+	return branch
+}
+
 func worktreeRepoFor(ctx context.Context, registry *config.Root, root, projectName string) (worktree.Repo, error) {
 	mainRoot := workspaceMainRoot(ctx, root)
-	if projectName == "lasso" {
+	wsName, err := workspaceProjectName(registry, root, mainRoot)
+	if err != nil {
+		return worktree.Repo{}, err
+	}
+	if projectName == wsName {
 		return worktree.Repo{
-			Project:       "lasso",
+			Project:       wsName,
 			Repo:          root,
 			Stable:        mainRoot,
-			DefaultBranch: "main",
+			DefaultBranch: workspaceDefaultBranch(ctx, root),
 		}, nil
 	}
 	p, err := registry.MustGet(projectName)
@@ -305,9 +366,6 @@ func worktreeRepoFor(ctx context.Context, registry *config.Root, root, projectNa
 		return worktree.Repo{}, err
 	}
 	branch := p.DefaultBranch
-	if branch == "" {
-		branch = "main"
-	}
 	if p.IsExternal() {
 		stable := stableCheckoutDir(registry, root, mainRoot, projectName)
 		if !isNormalCheckout(stable) {
@@ -315,16 +373,20 @@ func worktreeRepoFor(ctx context.Context, registry *config.Root, root, projectNa
 		}
 		return worktree.Repo{Project: projectName, Repo: stable, Stable: stable, DefaultBranch: branch}, nil
 	}
-	return worktree.Repo{Project: projectName, Repo: root, DefaultBranch: branch}, nil
+	return worktree.Repo{Project: projectName, Repo: root, DefaultBranch: workspaceDefaultBranch(ctx, root)}, nil
 }
 
-func allWorktreeRepos(ctx context.Context, registry *config.Root, root string) []worktree.Repo {
+func allWorktreeRepos(ctx context.Context, registry *config.Root, root string) ([]worktree.Repo, error) {
 	mainRoot := workspaceMainRoot(ctx, root)
+	wsName, err := workspaceProjectName(registry, root, mainRoot)
+	if err != nil {
+		return nil, err
+	}
 	repos := []worktree.Repo{{
-		Project:       "lasso",
+		Project:       wsName,
 		Repo:          root,
 		Stable:        mainRoot,
-		DefaultBranch: "main",
+		DefaultBranch: workspaceDefaultBranch(ctx, root),
 	}}
 	for _, name := range registry.Names() {
 		p := registry.Projects[name]
@@ -335,18 +397,14 @@ func allWorktreeRepos(ctx context.Context, registry *config.Root, root string) [
 		if !isNormalCheckout(stable) {
 			continue
 		}
-		branch := p.DefaultBranch
-		if branch == "" {
-			branch = "main"
-		}
 		repos = append(repos, worktree.Repo{
 			Project:       name,
 			Repo:          stable,
 			Stable:        stable,
-			DefaultBranch: branch,
+			DefaultBranch: p.DefaultBranch,
 		})
 	}
-	return repos
+	return repos, nil
 }
 
 // mainWorktreePath returns the main checkout of a repository, even when root

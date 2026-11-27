@@ -35,7 +35,7 @@ func TestCanonicalPath(t *testing.T) {
 
 func TestClassifyRequiresProjectAndNameSegments(t *testing.T) {
 	root := filepath.Join(string(filepath.Separator), "worktrees")
-	project, name, kind := classify([]string{root}, filepath.Join(root, "legacy-task"), "", "alpha")
+	project, name, kind := classify([]string{root}, nil, filepath.Join(root, "legacy-task"), "", "alpha")
 	if project != "alpha" || name != "legacy-task" || kind != KindLegacy {
 		t.Fatalf("classify top-level worktree = %q, %q, %q; want alpha, legacy-task, legacy", project, name, kind)
 	}
@@ -48,12 +48,12 @@ func TestClassifyKeepsDefaultHomeRootWhenOverrideSet(t *testing.T) {
 	}
 	primary := filepath.Join(string(filepath.Separator), "srv", "storage", "fast0", "agent", "worktrees")
 	legacy := filepath.Join(home, "worktrees", "cowboy", "old-task")
-	project, name, kind := classify(TaskRoots(primary), legacy, "", "cowboy")
+	project, name, kind := classify(TaskRoots(primary), nil, legacy, "", "cowboy")
 	if project != "cowboy" || name != "old-task" || kind != KindTask {
 		t.Fatalf("classify override+home = %q, %q, %q; want cowboy, old-task, task", project, name, kind)
 	}
 	fresh := filepath.Join(primary, "cowboy", "new-task")
-	project, name, kind = classify(TaskRoots(primary), fresh, "", "cowboy")
+	project, name, kind = classify(TaskRoots(primary), nil, fresh, "", "cowboy")
 	if project != "cowboy" || name != "new-task" || kind != KindTask {
 		t.Fatalf("classify override create root = %q, %q, %q; want cowboy, new-task, task", project, name, kind)
 	}
@@ -368,5 +368,102 @@ func runGit(t *testing.T, cwd string, args ...string) {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+	}
+}
+
+func TestClassifyRejectsMismatchedProjectSegment(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "worktrees")
+	// Legacy Columbus worktree placed under worktrees/lasso/<name> must stay
+	// under its true repository (columbus) as KindLegacy, never colliding with
+	// an external project named lasso.
+	project, name, kind := classify([]string{root}, nil, filepath.Join(root, "lasso", "old-task"), "", "columbus")
+	if project != "columbus" || name != "old-task" || kind != KindLegacy {
+		t.Fatalf("classify mismatched segment = %q, %q, %q; want columbus, old-task, legacy", project, name, kind)
+	}
+}
+
+func TestClassifySessionRootsFromEnv(t *testing.T) {
+	sessionA := filepath.Join(string(filepath.Separator), "srv", "storage", "fast0", "agent", "sessions")
+	sessionB := filepath.Join(string(filepath.Separator), "srv", "storage", "nvme0", "carrack", "sessions")
+	t.Setenv(SessionRootEnv, sessionA+string(os.PathListSeparator)+sessionB)
+	roots := SessionRoots()
+	if len(roots) != 2 {
+		t.Fatalf("SessionRoots = %v, want 2 entries", roots)
+	}
+	project, name, kind := classify(nil, roots, filepath.Join(sessionA, "sess-123"), "", "columbus")
+	if project != "columbus" || name != "sess-123" || kind != KindSession {
+		t.Fatalf("classify fast0 session = %q, %q, %q", project, name, kind)
+	}
+	project, name, kind = classify(nil, roots, filepath.Join(sessionB, "sess-456"), "", "carrack")
+	if project != "carrack" || name != "sess-456" || kind != KindSession {
+		t.Fatalf("classify zfs session = %q, %q, %q", project, name, kind)
+	}
+}
+
+func TestListAndPlanGCHandleMissingWorktree(t *testing.T) {
+	ctx := context.Background()
+	f := newWorktreeFixture(t)
+	path, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", "gone", CreateOptions{From: "origin/main"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	entries, err := List(ctx, f.wtRoot, f.repos(), "alpha")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	entry := findEntry(entries, "alpha", "gone")
+	if entry == nil || !entry.Missing || entry.Dirty {
+		t.Fatalf("missing entry = %+v, want Missing=true Dirty=false", entry)
+	}
+	actions, err := PlanGC(ctx, f.wtRoot, f.repos(), "alpha", GCOptions{})
+	if err != nil {
+		t.Fatalf("PlanGC: %v", err)
+	}
+	if got := gotByEntry(actions, "alpha/gone"); got != "skip: missing path" {
+		t.Fatalf("missing worktree GC action = %q, want skip: missing path", got)
+	}
+}
+
+func TestRunGCRevalidatesLockBeforeRemoval(t *testing.T) {
+	ctx := context.Background()
+	f := newWorktreeFixture(t)
+	path, _, err := Create(ctx, f.repo, f.wtRoot, "alpha", "raced-lock", CreateOptions{From: "origin/main"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	orig := gcBeforeRecheck
+	gcBeforeRecheck = func(e Entry) {
+		runGit(t, f.repo, "worktree", "lock", e.Path)
+	}
+	defer func() { gcBeforeRecheck = orig }()
+	done, err := RunGC(ctx, f.wtRoot, f.repos(), "alpha", GCOptions{})
+	if err != nil {
+		t.Fatalf("RunGC: %v", err)
+	}
+	if got := gotByEntry(done, "alpha/raced-lock"); got != "skip: locked" {
+		t.Fatalf("locked between plan and apply = %q, want skip: locked", got)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("locked worktree was removed: %v", err)
+	}
+}
+
+func TestClassifyMatchesSymlinkedStableAndRoots(t *testing.T) {
+	base := t.TempDir()
+	realStable := filepath.Join(base, "real", "projects", "lasso")
+	if err := os.MkdirAll(realStable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symWorkspace := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "real"), symWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	symStable := filepath.Join(symWorkspace, "projects", "lasso")
+	project, name, kind := classify(nil, nil, realStable, symStable, "lasso")
+	if project != "lasso" || name != "stable" || kind != KindStable {
+		t.Fatalf("classify symlinked stable = %q, %q, %q; want lasso, stable, stable", project, name, kind)
 	}
 }

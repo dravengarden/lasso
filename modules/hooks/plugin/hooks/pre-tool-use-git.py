@@ -16,8 +16,10 @@ import shlex
 import sys
 from collections.abc import Iterable, Sequence
 
+from shell_read_only import strip_shell_comments_and_continuations
 
-CONTROL = {";", ";;", "&", "&&", "|", "||", "(", ")", "{", "}"}
+
+CONTROL = {";", ";;", "&", "&&", "|", "||", "(", ")", "{", "}", "\n"}
 LEADING_KEYWORDS = {"!", "do", "elif", "else", "if", "then", "time", "until", "while"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 RISK_CANDIDATE = re.compile(
@@ -43,7 +45,9 @@ def deny(reason: str) -> None:
 
 
 def tokenize(source: str) -> list[str]:
-    lexer = shlex.shlex(source, posix=True, punctuation_chars=";&|(){}")
+    cleaned = strip_shell_comments_and_continuations(source)
+    lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=";&|(){}\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
@@ -75,7 +79,7 @@ def has_active_backtick(source: str) -> bool:
 def segments(tokens: Sequence[str]) -> Iterable[list[str]]:
     current: list[str] = []
     for token in tokens:
-        if token in CONTROL or all(char in ";&|(){}" for char in token):
+        if token in CONTROL or all(char in ";&|(){}\n" for char in token):
             if current:
                 yield current
                 current = []
@@ -154,11 +158,24 @@ def consume_wrappers(tokens: Sequence[str]) -> int | None:
                 if token == "--":
                     index += 1
                     break
-                if token in {"-k", "--kill-after", "-s", "--signal"}:
-                    index += 2
-                    continue
-                if token.startswith(("--kill-after=", "--signal=")) or token.startswith("-"):
+                if token.startswith("--"):
+                    opt = token[2:]
+                    if "=" in opt:
+                        index += 1
+                        continue
+                    if opt and ("kill-after".startswith(opt) or "signal".startswith(opt)):
+                        index += 2
+                        continue
                     index += 1
+                    continue
+                if token.startswith("-") and len(token) > 1:
+                    consumed_next = False
+                    for pos, flag in enumerate(token[1:]):
+                        if flag in {"k", "s"}:
+                            if pos + 1 == len(token) - 1:
+                                consumed_next = True
+                            break
+                    index += 2 if consumed_next else 1
                     continue
                 break
             if index >= len(tokens):
@@ -172,10 +189,23 @@ def consume_wrappers(tokens: Sequence[str]) -> int | None:
                 if token == "--":
                     index += 1
                     break
-                if token in {"-n", "--adjustment"}:
-                    index += 2
+                if token.startswith("--"):
+                    opt = token[2:]
+                    if "=" in opt:
+                        index += 1
+                        continue
+                    if opt and "adjustment".startswith(opt):
+                        index += 2
+                        continue
+                    index += 1
                     continue
-                if token.startswith("--adjustment=") or re.fullmatch(r"-\d+", token):
+                if token.startswith("-") and len(token) > 1:
+                    if token == "-n":
+                        index += 2
+                        continue
+                    if re.fullmatch(r"-n[+-]?\d+", token) or re.fullmatch(r"-\d+", token):
+                        index += 1
+                        continue
                     index += 1
                     continue
                 break
@@ -305,8 +335,19 @@ def git_risk(subcommand: str, args: Sequence[str]) -> str | None:
         or has_short_flag(args, "C")
     ):
         return "Forced local branch movement, overwrite, or deletion is disabled because a branch may contain unpublished work."
-    if subcommand == "stash" and args and args[0] in {"clear", "drop"}:
-        return "Destructive stash deletion is disabled because stashes may contain unpublished machine-local work."
+    if subcommand == "stash":
+        # git stash is repository-global across all linked worktrees. Allow only
+        # verified read-only display forms (list/show without --output).
+        if (
+            len(args) >= 1
+            and args[0] in {"list", "show"}
+            and not any(
+                arg == "--output" or arg.startswith("--output=")
+                for arg in args[1:]
+            )
+        ):
+            return None
+        return "Mutating git stash operations are disabled because stashes are shared across all linked worktrees and can cross-contaminate or drop another agent's work; keep WIP in your isolated worktree or a local branch commit. Read-only `git stash list` and `git stash show` remain allowed."
     if subcommand in {"merge", "rebase"} and "--autostash" in args:
         return "Automatic stashing is disabled; inspect and preserve the dirty checkout before integrating remote changes."
     if subcommand == "worktree" and args and args[0] == "remove" and ("--force" in args or has_short_flag(args, "f")):
@@ -439,12 +480,13 @@ def inspect_tokens(tokens: Sequence[str]) -> str | None:
 
 
 def inspect_source(source: str) -> str | None:
-    if not RISK_CANDIDATE.search(source):
+    cleaned = strip_shell_comments_and_continuations(source)
+    if not RISK_CANDIDATE.search(cleaned):
         return None
-    if has_active_backtick(source):
+    if has_active_backtick(cleaned):
         return "Git-related backtick command substitution is disabled because it cannot be inspected safely; use explicit commands or a parseable $(...) form."
     try:
-        return inspect_tokens(tokenize(source))
+        return inspect_tokens(tokenize(cleaned))
     except ValueError:
         return "A Git-related shell command could not be parsed safely; split it into explicit fetch/status/integration commands and retry."
 
