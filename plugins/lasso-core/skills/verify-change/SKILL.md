@@ -21,6 +21,7 @@ judgment. A stored status, plan checkbox, or archive action is never proof.
 ## Run deterministic gates
 
 Run the project-owned contract in this order:
+
 1. Exact command documented in the nearest `AGENTS.md`.
 2. `just verify` or `just check`.
 3. Targeted native build, lint, and test commands when no aggregate recipe exists.

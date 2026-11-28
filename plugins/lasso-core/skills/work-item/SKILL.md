@@ -13,6 +13,7 @@ or session control plane.
 ## Decide whether to persist
 
 Create an item only when the durable Git artifact itself has value:
+
 - Another runtime, person, or future session needs a handoff beyond live state.
 - An external blocker must stay visible outside ephemeral runtime sessions.
 - A multi-step migration, risky runbook, or formal decision needs a Git record.

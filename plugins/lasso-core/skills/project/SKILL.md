@@ -1,6 +1,6 @@
 ---
 name: project
-description: Register, update, or remove a project in the Lasso registry (`project-defs/<name>/project.toml`) and manage its stable checkout. Use when onboarding, syncing, or retiring a repository.
+description: Register, update, or remove a project in the Lasso registry (project-defs) and manage its stable checkout. Use when onboarding, syncing, or retiring a repository.
 disable-model-invocation: true
 ---
 
