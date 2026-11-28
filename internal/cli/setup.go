@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dravengarden/lasso/internal/config"
+	"github.com/dravengarden/lasso/internal/gitguard"
 	"github.com/dravengarden/lasso/internal/ui"
 )
 
@@ -21,16 +22,18 @@ type setupResult struct {
 
 func newSetupCmd() *cobra.Command {
 	var (
-		only []string
+		only     []string
+		noGuards bool
 	)
 
 	c := &cobra.Command{
 		Use:   "setup",
 		Short: "Bootstrap the workspace with one ordinary clone per external project",
-		Long: "setup brings a fresh harness clone to a usable state.\n\n" +
+		Long: "setup brings a fresh workspace clone to a usable state.\n\n" +
 			"For each registered project (project-defs/<name>/):\n" +
 			"  - if projects/<name> is missing: clone the repository there\n" +
-			"  - if an ordinary clone is already present: no-op\n\n" +
+			"  - if an ordinary clone is already present: validate origin and branch\n" +
+			"  - install runtime-agnostic Git safety guards (unless --no-guards)\n\n" +
 			"Network failures on individual projects don't abort the run.\n" +
 			"A summary is printed at the end.\n\n" +
 			"Run again any time — it's idempotent.",
@@ -48,7 +51,7 @@ func newSetupCmd() *cobra.Command {
 				return err
 			}
 
-			results, failures := runSetup(cmd.Context(), r, root, names)
+			results, failures := runSetup(cmd.Context(), r, root, names, !noGuards)
 
 			fmt.Fprintln(os.Stderr)
 			renderSetupSummary(results)
@@ -62,6 +65,8 @@ func newSetupCmd() *cobra.Command {
 	}
 	c.Flags().StringSliceVar(&only, "only", nil,
 		"comma-separated subset of projects to setup (default: all)")
+	c.Flags().BoolVar(&noGuards, "no-guards", false,
+		"skip installing Lasso-managed Git safety hooks in stable checkouts")
 
 	return c
 }
@@ -97,7 +102,7 @@ func filterSetupNames(names, only []string) ([]string, error) {
 
 // runSetup processes every project, returning the per-project results
 // plus a count of error rows.
-func runSetup(ctx context.Context, r *config.Root, root string, names []string) ([]setupResult, int) {
+func runSetup(ctx context.Context, r *config.Root, root string, names []string, installGuards bool) ([]setupResult, int) {
 	results := make([]setupResult, 0, len(names))
 	failures := 0
 
@@ -105,7 +110,7 @@ func runSetup(ctx context.Context, r *config.Root, root string, names []string) 
 		fmt.Fprintln(os.Stderr)
 		ui.Dimf("=== %s ===", name)
 
-		res, isFailure := setupOne(ctx, r, root, name)
+		res, isFailure := setupOne(ctx, r, root, name, installGuards)
 		results = append(results, res)
 
 		if isFailure {
@@ -117,7 +122,7 @@ func runSetup(ctx context.Context, r *config.Root, root string, names []string) 
 }
 
 // setupOne handles a single project and ensures its stable Local checkout.
-func setupOne(ctx context.Context, r *config.Root, root, name string) (setupResult, bool) {
+func setupOne(ctx context.Context, r *config.Root, root, name string, installGuards bool) (setupResult, bool) {
 	project, err := r.MustGet(name)
 	if err != nil {
 		return setupResult{name, "error", err.Error()}, true
@@ -132,13 +137,23 @@ func setupOne(ctx context.Context, r *config.Root, root, name string) (setupResu
 		return setupResult{name, "error", err.Error()}, true
 	}
 
+	guardSuffix := ""
+	if installGuards {
+		if st, gErr := gitguard.Install(ctx, res.Path, res.Branch); gErr != nil {
+			ui.Errf("%s: git guard: %v", name, gErr)
+			return setupResult{name, "error", fmt.Sprintf("checkout ok, git guard failed: %v", gErr)}, true
+		} else if st.State != "unchanged" {
+			guardSuffix = " (guards: " + st.State + ")"
+		}
+	}
+
 	switch {
 	case res.Cloned:
-		return setupResult{name, "ok-cloned", "ordinary clone " + res.Branch}, false
+		return setupResult{name, "ok-cloned", "ordinary clone " + res.Branch + guardSuffix}, false
 	case res.AlreadyExisted:
-		return setupResult{name, "already", fmt.Sprintf("checkout %s already present", res.Branch)}, false
+		return setupResult{name, "already", fmt.Sprintf("checkout %s already present%s", res.Branch, guardSuffix)}, false
 	default:
-		return setupResult{name, "ok-checkout", "created checkout " + res.Branch}, false
+		return setupResult{name, "ok-checkout", "created checkout " + res.Branch + guardSuffix}, false
 	}
 }
 

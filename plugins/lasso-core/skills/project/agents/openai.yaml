@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Registry"
+  short_description: "Register, sync, or retire repositories in project-defs/"
+  default_prompt: "Use $project to register, update, or remove a project in this workspace."

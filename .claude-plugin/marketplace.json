@@ -1,20 +1,16 @@
 {
   "name": "lasso",
-  "interface": {
-    "displayName": "Lasso"
+  "owner": {
+    "name": "dravengarden"
   },
   "plugins": [
     {
       "name": "lasso-core",
-      "source": {
-        "source": "local",
-        "path": "./plugins/lasso-core"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Developer Tools"
+      "source": "./plugins/lasso-core"
+    },
+    {
+      "name": "lasso-hooks",
+      "source": "./plugins/lasso-hooks"
     }
   ]
 }

@@ -1,4 +1,0 @@
-interface:
-  display_name: "Dependency Security Scan"
-  short_description: "Scan dependencies and record evidence-based verdicts"
-  default_prompt: "Use $security-scan to scan the requested projects and adjudicate high-impact findings with authoritative evidence."

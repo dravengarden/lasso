@@ -1,15 +1,16 @@
 {
   "name": "lasso-core",
-  "version": "0.1.0",
-  "description": "Operate Lasso projects, stable checkouts, modules, durable work items, and cross-project verification.",
+  "version": "0.2.0",
+  "description": "Operate Lasso projects, durable work items, and cross-project verification.",
   "author": {
     "name": "dravengarden"
   },
   "homepage": "https://github.com/dravengarden/lasso",
   "repository": "https://github.com/dravengarden/lasso",
   "keywords": [
-    "codex",
+    "antigravity",
     "claude-code",
+    "codex",
     "grok",
     "monorepo",
     "agent",

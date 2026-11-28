@@ -17,7 +17,7 @@ func TestSetupOneSkipsSubdirProject(t *testing.T) {
 		"local": {Kind: config.KindSubdir},
 	}}
 
-	got, failed := setupOne(t.Context(), root, t.TempDir(), "local")
+	got, failed := setupOne(t.Context(), root, t.TempDir(), "local", true)
 	if failed {
 		t.Fatalf("subdir setup failed: %+v", got)
 	}

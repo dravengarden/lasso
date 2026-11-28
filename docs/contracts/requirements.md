@@ -1,47 +1,44 @@
 # Lasso core requirements
 
-Normative product contract for the Lasso agent-native monorepo workspace.
+Normative product contract for Lasso, a slim multi-repo Git workspace and
+worktree hygiene CLI for multi-agent hosts.
 
-## LR-1: Agent runtime is the execution kernel
+## LR-1: Native runtimes and hosted control planes own live execution
 
-Codex is the design baseline and preferred kernel. Claude Code and Grok Build
-are followers. Lasso MUST NOT mirror task, goal, plan, progress, review,
-memory, or session state.
+Agent runtimes (Antigravity, Claude Code, Codex, Grok) and hosted session
+control planes (such as Cowboy) own live conversations, goals, plans, reviews,
+memories, and session worktrees. Lasso MUST NOT mirror execution state.
 
 ## LR-2: Native capability before local implementation
 
-Every core addition must identify native agent coverage, the narrowest extension
-surface (AGENTS.md, skill, plugin, hook, MCP), the residual workspace gap, and
-a deletion trigger.
+Every core addition must identify native runtime/control-plane coverage, the
+narrowest extension surface, the residual multi-repo host gap, and a deletion
+trigger.
 
-## LR-3: Customization uses agent extension surfaces
+## LR-3: Enforce safety at runtime-agnostic boundaries first
 
-Prefer AGENTS.md, deterministic gates, plugins, skills, and MCP over a parallel
-agent framework. One canonical skill tree; runtime-specific discovery adapters
-only.
+Prefer self-checking CLIs, Git-layer guards (`lasso guard`), and host/control-plane
+boundaries over runtime-specific tool hooks. Keep `plugins/lasso-hooks` only as
+defense-in-depth for direct CLI paths.
 
 ## LR-4: Core allowlist
 
-Lasso core may own only:
+Lasso core owns only:
 
-- project identity and stable checkout bootstrap
-- state-free worktree placement and GC
-- minimal durable work items
-- module catalog install/remove into a workspace
-- workspace template init
-- thin multi-runtime discovery adapters
+- declarative project identity (`project-defs/`) and stable checkout bootstrap (`setup`)
+- runtime-agnostic Git safety guards (`guard`)
+- state-free worktree placement, inventory, and conservative fallback GC (`worktree`)
+- minimal durable work items (`work-item`)
+- a small canonical plugin pair (`plugins/lasso-core`, `plugins/lasso-hooks`)
 
-## LR-5: Modules are incremental
+Lasso does NOT ship a third-layer module package manager, language convention
+packs, release plugins, memory sync engines, or static documentation websites.
 
-Optional capabilities ship as versioned modules. Workspaces pin them in
-`lasso.lock.toml` and may add or remove them without forking core.
+## LR-5: Documentation is indexed
 
-## LR-6: Documentation is indexed
-
-Owned `docs/` trees use `docs/INDEX.md` with full Markdown coverage when the
-docs-index module or equivalent checker is enabled.
+Owned `docs/` trees maintain `docs/INDEX.md` with full Markdown coverage
+enforced by `scripts/check-docs-index.sh`.
 
 ## Acceptance
 
-`just verify` must pass on the product repository. Workspace changes use owner
-gates plus `verify-change` when spanning multiple projects or closing work items.
+`just verify` must pass on the product repository.

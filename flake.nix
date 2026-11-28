@@ -21,7 +21,7 @@
       {
         packages.default = pkgs.buildGoModule {
           pname = "lasso";
-          version = "0.1.0";
+          version = "0.2.0";
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             filter =
@@ -40,7 +40,7 @@
           vendorHash = "sha256-9NOuJhh2ixGigHb+W5oJXIPZKcDNBNzAymMjjqTyHhU=";
           subPackages = [ "cmd/lasso" ];
           ldflags = [
-            "-X github.com/dravengarden/lasso/internal/cli.Version=0.1.0"
+            "-X github.com/dravengarden/lasso/internal/cli.Version=0.2.0"
             "-X github.com/dravengarden/lasso/internal/cli.BuildRevision=${self.shortRev or self.dirtyShortRev or "dirty"}"
           ];
         };
@@ -52,12 +52,11 @@
             git
             shellcheck
             shfmt
-            nodejs_22
           ];
           shellHook = ''
             export PATH="$PWD/scripts:$PWD/bin:$PATH"
             export LASSO_KIT_ROOT="$PWD"
-            echo "lasso dev shell — $(go version | cut -d' ' -f3) · node $(node -v)" >&2
+            echo "lasso dev shell — $(go version | cut -d' ' -f3)" >&2
           '';
         };
       }

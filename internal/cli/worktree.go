@@ -13,7 +13,6 @@ import (
 	"github.com/dravengarden/lasso/internal/cliformat"
 	"github.com/dravengarden/lasso/internal/config"
 	"github.com/dravengarden/lasso/internal/gitx"
-	"github.com/dravengarden/lasso/internal/modules"
 	"github.com/dravengarden/lasso/internal/ui"
 	"github.com/dravengarden/lasso/internal/worktree"
 )
@@ -305,7 +304,7 @@ applying GC. Partial removal failures are printed and return a nonzero status.`,
 }
 
 func workspaceProjectName(registry *config.Root, root, mainRoot string) (string, error) {
-	cfg, err := modules.LoadWorkspaceConfig(root)
+	cfg, err := config.LoadWorkspaceConfig(root)
 	if err != nil {
 		return "", err
 	}
@@ -319,7 +318,7 @@ func workspaceProjectName(registry *config.Root, root, mainRoot string) (string,
 		}
 	}
 	if !config.IsProjectName(name) {
-		return "", fmt.Errorf("invalid workspace name %q in %s", name, modules.WorkspaceFile)
+		return "", fmt.Errorf("invalid workspace name %q in %s", name, config.WorkspaceFile)
 	}
 	if _, collides := registry.Projects[name]; collides {
 		return "", fmt.Errorf("workspace name %q collides with registered project project-defs/%s", name, name)

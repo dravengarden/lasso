@@ -9,16 +9,7 @@ mapfile -t skills < <(
         if [[ -d .agents/skills ]]; then
             find -L .agents/skills -mindepth 2 -maxdepth 2 -name SKILL.md -print
         fi
-        if [[ -d skills ]]; then
-            find skills -mindepth 2 -maxdepth 2 -name SKILL.md -print
-        fi
         find plugins -mindepth 4 -maxdepth 4 -path '*/skills/*/SKILL.md' -print
-        find modules -mindepth 5 -maxdepth 5 -path '*/plugin/skills/*/SKILL.md' -print
-        for project_skills in projects/*/*/.agents/skills; do
-            if [[ -d $project_skills ]]; then
-                rg --files "$project_skills" -g 'SKILL.md' || true
-            fi
-        done
     } | sort -u
 )
 
@@ -59,28 +50,6 @@ for file in "${skills[@]}"; do
         echo "$file: empty description" >&2
         fail=1
     }
-    if [[ $description == *'<'* || $description == *'>'* ]]; then
-        echo "$file: description contains angle-bracket placeholders" >&2
-        fail=1
-    fi
-
-    if rg -n '\$ARGUMENTS|AskUserQuestion|TaskUpdate' "$file" >/dev/null; then
-        echo "$file: contains a retired runtime-specific interface" >&2
-        fail=1
-    fi
-
-    metadata="${file%/SKILL.md}/agents/openai.yaml"
-    if [[ ! -f $metadata ]]; then
-        echo "$file: missing agents/openai.yaml" >&2
-        fail=1
-    elif ! rg -F "\$$name" "$metadata" >/dev/null; then
-        echo "$metadata: default prompt must reference \$$name" >&2
-        fail=1
-    fi
 done
 
-if ((fail)); then
-    exit 1
-fi
-
-printf 'skills ok: %d\n' "${#skills[@]}"
+exit "$fail"

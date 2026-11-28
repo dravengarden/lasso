@@ -20,21 +20,20 @@ var (
 )
 
 // NewRoot builds and returns the root command. Each subcommand lives in
-// its own file. Codex owns live execution state; Lasso retains project
-// identity, stable checkout bootstrap, state-free worktree lifecycle, and
-// durable coordination.
+// its own file. Native agent runtimes and hosted control planes own live
+// sessions; Lasso owns multi-repo project identity, stable checkout bootstrap,
+// Git-layer safety guards, state-free worktree hygiene, and minimal work items.
 func NewRoot() *cobra.Command {
 	var workspaceRoot string
 	root := &cobra.Command{
 		Use:   "lasso",
-		Short: "Lasso monorepo CLI",
-		Long: `lasso — agent-native monorepo workspace CLI.
+		Short: "Multi-repo Git workspace & worktree hygiene CLI",
+		Long: `lasso — multi-repo Git workspace & worktree hygiene CLI for agent hosts.
 
-Manage project identity, stable checkouts, state-free worktrees, durable work
-items, and optional modules. The workspace root is identified by
-project-defs/registry.toml. Resolution uses --root, then LASSO_ROOT
-(COLUMBUS_ROOT accepted during migration), then walks up from the current
-directory.`,
+Manage project identity, stable checkouts, runtime-agnostic Git guards,
+state-free worktree placement/GC, and minimal durable work items. The workspace
+root is identified by project-defs/registry.toml. Resolution uses --root, then
+LASSO_ROOT (COLUMBUS_ROOT accepted during migration), then walks up from cwd.`,
 		Version:           Version,
 		SilenceUsage:      true,
 		SilenceErrors:     false,
@@ -49,10 +48,9 @@ directory.`,
 	root.PersistentFlags().StringVar(&workspaceRoot, "root", "", "workspace root (overrides LASSO_ROOT and cwd discovery)")
 	root.AddCommand(
 		newVersionCmd(),
-		newInitCmd(),
 		newSetupCmd(),
+		newGuardCmd(),
 		newProjectCmd(),
-		newModuleCmd(),
 		newWorkItemCmd(),
 		newWorktreeCmd(),
 	)
