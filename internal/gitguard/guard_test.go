@@ -204,3 +204,37 @@ func TestInstallPreservesCustomHookAndCustomHooksPath(t *testing.T) {
 		t.Fatalf("State = %q, want skipped", st2.State)
 	}
 }
+
+func TestGuardsWorkUnderMinimalSystemdPath(t *testing.T) {
+	ctx := t.Context()
+	repo, _ := initTestRepo(t)
+	if _, err := Install(ctx, repo, "main"); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("LookPath git: %v", err)
+	}
+	minimalEnv := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME=" + t.TempDir(),
+	}
+	runMinimal := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, gitBin, args...)
+		cmd.Dir = repo
+		cmd.Env = minimalEnv
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := runMinimal("fetch", "--prune", "origin", "main"); err != nil {
+		t.Fatalf("git fetch failed under minimal systemd PATH: %v (%s)", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runMinimal("stash", "push", "-m", "blocked"); err == nil {
+		t.Fatalf("expected git stash to be refused under minimal PATH, got: %s", out)
+	} else if !strings.Contains(out, "refusing git stash") {
+		t.Fatalf("unexpected error under minimal PATH: %s", out)
+	}
+}

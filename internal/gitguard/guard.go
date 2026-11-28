@@ -298,37 +298,51 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+const hookPathPrelude = `for _p in /run/current-system/sw/bin /nix/var/nix/profiles/default/bin /usr/local/bin /usr/bin /bin; do
+    if [ -d "$_p" ]; then
+        case ":${PATH:-}:" in
+            *":$_p:"*) ;;
+            *) PATH="${PATH:+${PATH}:}$_p" ;;
+        esac
+    fi
+done
+export PATH
+`
+
 func renderPreCommit() string {
-	return `#!/usr/bin/env bash
+	return `#!/bin/sh
 ` + Marker + ` v1
 # Runtime-agnostic Git guard: refuse direct commits in the stable main worktree.
-set -euo pipefail
-
-if [[ ${LASSO_ALLOW_STABLE_COMMIT:-0} == 1 ]]; then
+set -eu
+` + hookPathPrelude + `
+if [ "${LASSO_ALLOW_STABLE_COMMIT:-0}" = "1" ]; then
     exit 0
 fi
 
 git_dir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || true)
 common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
 
-if [[ -n $git_dir && -n $common_dir && $git_dir == "$common_dir" ]]; then
-    printf 'lasso git-guard: refusing direct commit in the stable checkout (%s).\n' "${PWD}" >&2
-    printf 'Create or use an isolated linked worktree (lasso worktree create <task> --project=<name>),\n' >&2
-    printf 'or set LASSO_ALLOW_STABLE_COMMIT=1 for intentional operator maintenance.\n' >&2
+if [ -n "$git_dir" ] && [ -n "$common_dir" ] && [ "$git_dir" = "$common_dir" ]; then
+    printf 'lasso git-guard: refusing direct commit in the stable checkout (%s).
+' "${PWD}" >&2
+    printf 'Create or use an isolated linked worktree (lasso worktree create <task> --project=<name>),
+' >&2
+    printf 'or set LASSO_ALLOW_STABLE_COMMIT=1 for intentional operator maintenance.
+' >&2
     exit 1
 fi
 `
 }
 
 func renderReferenceTransaction(defaultBranch string) string {
-	return `#!/usr/bin/env bash
+	return `#!/bin/sh
 ` + Marker + ` v1
 # Runtime-agnostic Git guard: block refs/stash writes and destructive/non-FF
 # updates to the default branch across every agent runtime and shell.
-set -euo pipefail
-
+set -eu
+` + hookPathPrelude + `
 state=${1:-}
-if [[ $state != prepared ]]; then
+if [ "$state" != "prepared" ]; then
     exit 0
 fi
 
@@ -338,45 +352,51 @@ common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null |
 packed_refs="${common_dir}/packed-refs"
 
 is_zero_oid() {
-    [[ $1 =~ ^0+$ ]]
+    case "$1" in
+        ""|*[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
 }
 
 is_pack_refs_loose_prune() {
-    local old_oid=$1 ref=$2
-    [[ -n $common_dir && -f "${common_dir}/${ref}" && -f $packed_refs ]] || return 1
-    grep -Fxq "${old_oid} ${ref}" "$packed_refs"
+    [ -n "$common_dir" ] && [ -f "${common_dir}/$2" ] && [ -f "$packed_refs" ] || return 1
+    grep -Fxq "$1 $2" "$packed_refs"
 }
 
 while read -r old_oid new_oid refname; do
-    [[ -n ${refname:-} ]] || continue
+    [ -n "${refname:-}" ] || continue
 
-    if [[ $refname == refs/stash && ${LASSO_ALLOW_STASH:-0} != 1 ]]; then
+    if [ "$refname" = "refs/stash" ] && [ "${LASSO_ALLOW_STASH:-0}" != "1" ]; then
         if ! is_zero_oid "$new_oid"; then
             current=$(git rev-parse --verify --quiet refs/stash 2>/dev/null || true)
-            if [[ $current != "$new_oid" ]]; then
-                printf 'lasso git-guard: refusing git stash (refs/stash is shared across all worktrees).\n' >&2
-                printf 'Use a commit on your isolated branch, or set LASSO_ALLOW_STASH=1 to override.\n' >&2
+            if [ "$current" != "$new_oid" ]; then
+                printf 'lasso git-guard: refusing git stash (refs/stash is shared across all worktrees).
+' >&2
+                printf 'Use a commit on your isolated branch, or set LASSO_ALLOW_STASH=1 to override.
+' >&2
                 exit 1
             fi
         fi
         continue
     fi
 
-    if [[ $refname == "$protected_ref" && ${LASSO_ALLOW_NON_FF:-0} != 1 ]]; then
+    if [ "$refname" = "$protected_ref" ] && [ "${LASSO_ALLOW_NON_FF:-0}" != "1" ]; then
         if is_zero_oid "$new_oid"; then
             if is_pack_refs_loose_prune "$old_oid" "$refname"; then
                 continue
             fi
-            printf 'lasso git-guard: refusing deletion of default branch %s.\n' "$refname" >&2
-            printf 'Set LASSO_ALLOW_NON_FF=1 only for intentional branch maintenance.\n' >&2
+            printf 'lasso git-guard: refusing deletion of default branch %s.
+' "$refname" >&2
+            printf 'Set LASSO_ALLOW_NON_FF=1 only for intentional branch maintenance.
+' >&2
             exit 1
         fi
-        if ! is_zero_oid "$old_oid" && [[ $old_oid != "$new_oid" ]]; then
+        if ! is_zero_oid "$old_oid" && [ "$old_oid" != "$new_oid" ]; then
             if ! git merge-base --is-ancestor "$old_oid" "$new_oid" 2>/dev/null; then
-                printf 'lasso git-guard: refusing non-fast-forward update to %s (%s -> %s).\n' \
-                    "$refname" "${old_oid:0:12}" "${new_oid:0:12}" >&2
-                printf 'Create a new commit instead of resetting/amending %s, or set LASSO_ALLOW_NON_FF=1.\n' \
-                    "$default_branch" >&2
+                printf 'lasso git-guard: refusing non-fast-forward update to %s (%.12s -> %.12s).
+'                     "$refname" "$old_oid" "$new_oid" >&2
+                printf 'Create a new commit instead of resetting/amending %s, or set LASSO_ALLOW_NON_FF=1.
+'                     "$default_branch" >&2
                 exit 1
             fi
         fi
@@ -386,13 +406,13 @@ done
 }
 
 func renderPrePush(defaultBranch string) string {
-	return `#!/usr/bin/env bash
+	return `#!/bin/sh
 ` + Marker + ` v1
 # Runtime-agnostic Git guard: refuse deleting or force-pushing the remote
 # default branch across every agent runtime and shell.
-set -euo pipefail
-
-if [[ ${LASSO_ALLOW_FORCE_PUSH:-0} == 1 ]]; then
+set -eu
+` + hookPathPrelude + `
+if [ "${LASSO_ALLOW_FORCE_PUSH:-0}" = "1" ]; then
     exit 0
 fi
 
@@ -400,23 +420,29 @@ default_branch=` + shellSingleQuote(defaultBranch) + `
 protected_ref="refs/heads/${default_branch}"
 
 is_zero_oid() {
-    [[ $1 =~ ^0+$ ]]
+    case "$1" in
+        ""|*[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
 }
 
 while read -r _local_ref local_oid remote_ref remote_oid; do
-    [[ -n ${remote_ref:-} ]] || continue
-    [[ $remote_ref == "$protected_ref" ]] || continue
+    [ -n "${remote_ref:-}" ] || continue
+    [ "$remote_ref" = "$protected_ref" ] || continue
 
     if is_zero_oid "$local_oid"; then
-        printf 'lasso git-guard: refusing deletion of remote default branch %s.\n' "$remote_ref" >&2
-        printf 'Set LASSO_ALLOW_FORCE_PUSH=1 only with explicit approval.\n' >&2
+        printf 'lasso git-guard: refusing deletion of remote default branch %s.
+' "$remote_ref" >&2
+        printf 'Set LASSO_ALLOW_FORCE_PUSH=1 only with explicit approval.
+' >&2
         exit 1
     fi
-    if ! is_zero_oid "$remote_oid" && [[ $remote_oid != "$local_oid" ]]; then
+    if ! is_zero_oid "$remote_oid" && [ "$remote_oid" != "$local_oid" ]; then
         if ! git merge-base --is-ancestor "$remote_oid" "$local_oid" 2>/dev/null; then
-            printf 'lasso git-guard: refusing non-fast-forward push to %s (%s -> %s).\n' \
-                "$remote_ref" "${remote_oid:0:12}" "${local_oid:0:12}" >&2
-            printf 'Fetch and integrate upstream first, or set LASSO_ALLOW_FORCE_PUSH=1 with explicit approval.\n' >&2
+            printf 'lasso git-guard: refusing non-fast-forward push to %s (%.12s -> %.12s).
+'                 "$remote_ref" "$remote_oid" "$local_oid" >&2
+            printf 'Fetch and integrate upstream first, or set LASSO_ALLOW_FORCE_PUSH=1 with explicit approval.
+' >&2
             exit 1
         fi
     fi
