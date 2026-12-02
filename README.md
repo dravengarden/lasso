@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="site/assets/lasso-mark.svg" alt="Lasso mark" width="84" height="84" />
+  <img src="site/assets/lasso-logo.png" alt="Purple star wrapped with a golden lasso" width="104" height="104" />
   <h1>Lasso</h1>
   <p><strong>Keep every repo fenced. Keep every agent fast.</strong></p>
   <p>

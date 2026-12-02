@@ -10,8 +10,8 @@
       name="description"
       content="Lasso is a slim, zero-dependency multi-repo Git workspace CLI, inert TypeScript DSL library, and runtime-agnostic safety guardrail for multi-agent hosts."
     />
-    <meta name="theme-color" content="#faf8f4" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0c1118" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fffaf0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#100d1f" media="(prefers-color-scheme: dark)" />
     <meta property="og:title" content="Lasso — Keep every repo fenced. Keep every agent fast." />
     <meta
       property="og:description"
@@ -19,9 +19,9 @@
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://dravengarden.github.io/lasso/" />
-    <meta property="og:image" content="https://dravengarden.github.io/lasso/assets/og-card.svg" />
+    <meta property="og:image" content="https://dravengarden.github.io/lasso/assets/lasso-logo.png" />
     <link rel="canonical" href="https://dravengarden.github.io/lasso/" />
-    <link rel="icon" href="assets/lasso-mark.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/lasso-logo.png" type="image/png" />
     <script>
       try {
         var t = localStorage.getItem("lasso-theme");
@@ -37,7 +37,7 @@
     <header class="site-header">
       <div class="container nav-shell">
         <a class="brand" href="./" aria-label="Lasso home">
-          <img class="brand-mark" src="assets/lasso-mark.svg" alt="" width="32" height="32" />
+          <img class="brand-mark" src="assets/lasso-logo.png" alt="" width="36" height="36" />
           <span>Lasso</span>
         </a>
 
@@ -97,19 +97,15 @@
             </ul>
           </div>
 
-          <aside class="hero-card" aria-label="Lasso identity and metrics">
-            <div class="mark-frame">
+          <aside class="hero-visual" aria-label="Lasso emblem and metrics">
+            <div class="logo-stage">
               <img
-                src="assets/lasso-mark.svg"
-                alt="Lasso emblem: a warm copper rope loop tied around a guarded anchor node on a dark slate tile"
-                width="184"
-                height="184"
+                src="assets/lasso-logo.png"
+                alt="Purple star wrapped with a golden lasso"
+                width="265"
+                height="265"
               />
             </div>
-            <p class="hero-card-title">One slim boundary across every runtime</p>
-            <p class="hero-card-copy">
-              Works identically under Claude Code, Codex, Antigravity, Grok, and plain terminal shells.
-            </p>
             <dl class="hero-metrics">
               <div>
                 <dt>API</dt>
@@ -150,7 +146,7 @@
 
             <div class="code-card" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix">
               <div class="code-card-head">
-                <span>terminal — NixOS / macOS</span>
+                <span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>terminal — NixOS / macOS</span></span>
                 <button class="copy-button" type="button" data-copy="#code-nix">Copy</button>
               </div>
               <pre id="code-nix"><code><span class="c"># verify version &amp; capabilities directly from the flake</span>
@@ -167,7 +163,7 @@ lasso worktree gc --min-age 168h   <span class="c"># dry-run by default</span></
 
             <div class="code-card" role="tabpanel" id="panel-standalone" aria-labelledby="tab-standalone" hidden>
               <div class="code-card-head">
-                <span>terminal — offline x86_64-linux glibc SEA</span>
+                <span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>terminal — offline x86_64-linux glibc SEA</span></span>
                 <button class="copy-button" type="button" data-copy="#code-standalone">Copy</button>
               </div>
               <pre id="code-standalone"><code><span class="c"># build a self-contained baseline Linux binary with zero /nix/store/ links</span>
@@ -183,7 +179,7 @@ lasso version --format=json</code></pre>
 
             <div class="code-card" role="tabpanel" id="panel-dsl" aria-labelledby="tab-dsl" hidden>
               <div class="code-card-head">
-                <span>lasso.config.ts &amp; project-defs/api/project.ts</span>
+                <span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>lasso.config.ts &amp; project-defs/api/project.ts</span></span>
                 <button class="copy-button" type="button" data-copy="#code-dsl">Copy</button>
               </div>
               <pre id="code-dsl"><code><span class="c">// lasso.config.ts — parsed without executing user code</span>
@@ -207,7 +203,7 @@ lasso version --format=json</code></pre>
 
             <div class="code-card" role="tabpanel" id="panel-hooks" aria-labelledby="tab-hooks" hidden>
               <div class="code-card-head">
-                <span>plugins/lasso-hooks/hooks/hooks.json — zero Python</span>
+                <span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>plugins/lasso-hooks/hooks/hooks.json — zero Python</span></span>
                 <button class="copy-button" type="button" data-copy="#code-hooks">Copy</button>
               </div>
               <pre id="code-hooks"><code><span class="c"># Built directly into the hardened `lasso` binary (with isolated `bun` fallback)</span>
@@ -306,12 +302,12 @@ echo <span class="s">'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_i
 
             <div class="diag-split" role="tabpanel" id="panel-diag-cli" aria-labelledby="tab-diag-cli">
               <div class="code-card">
-                <div class="code-card-head"><span>agent mistake</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>agent mistake</span></span></div>
                 <pre><code><span class="c"># Agent passes project as 2nd positional arg</span>
 $ lasso worktree create my-task columbus</code></pre>
               </div>
               <div class="code-card">
-                <div class="code-card-head"><span>lasso self-repairing diagnostic</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>lasso self-repairing diagnostic</span></span></div>
                 <pre><code><span class="e">[INVALID_POSITIONAL_ARGS]</span> &lt;argv&gt;#positionals
   message:  `lasso worktree create` accepts 1 positional arg (&lt;name&gt;) and requires `--project &lt;project&gt;`.
   got:      2 positional arg(s)
@@ -322,7 +318,7 @@ $ lasso worktree create my-task columbus</code></pre>
 
             <div class="diag-split" role="tabpanel" id="panel-diag-schema" aria-labelledby="tab-diag-schema" hidden>
               <div class="code-card">
-                <div class="code-card-head"><span>project-defs/api/project.ts</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>project-defs/api/project.ts</span></span></div>
                 <pre><code><span class="k">export const</span> project = defineProject({
   kind: <span class="s">"external"</span>,
   repo: <span class="s">"git@github.com:org/api.git"</span>,
@@ -330,7 +326,7 @@ $ lasso worktree create my-task columbus</code></pre>
 });</code></pre>
               </div>
               <div class="code-card">
-                <div class="code-card-head"><span>lasso validate</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>lasso validate</span></span></div>
                 <pre><code><span class="e">[UNEXPECTED_PROPERTY]</span> project-defs/api/project.ts#defaultBrnch
   message:     Unexpected property `"defaultBrnch"`.
   didYouMean:  <span class="k">"defaultBranch"</span>
@@ -340,7 +336,7 @@ $ lasso worktree create my-task columbus</code></pre>
 
             <div class="diag-split" role="tabpanel" id="panel-diag-redact" aria-labelledby="tab-diag-redact" hidden>
               <div class="code-card">
-                <div class="code-card-head"><span>accidental credential in repo URL</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>accidental credential in repo URL</span></span></div>
                 <pre><code><span class="k">export const</span> project = defineProject({
   kind: <span class="s">"external"</span>,
   repo: <span class="e">"https://user:ghp_secret123@github.com/org/api.git"</span>,
@@ -348,7 +344,7 @@ $ lasso worktree create my-task columbus</code></pre>
 });</code></pre>
               </div>
               <div class="code-card">
-                <div class="code-card-head"><span>redacted diagnostic output</span></div>
+                <div class="code-card-head"><span class="code-head-left"><span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>redacted diagnostic output</span></span></div>
                 <pre><code><span class="e">[CREDENTIAL_IN_URL]</span> project-defs/api/project.ts#repo
   message:  Repository URL must not embed credentials or userinfo.
   got:      <span class="s">"https://[REDACTED]@github.com/org/api.git"</span>
@@ -504,8 +500,9 @@ $ lasso worktree create my-task columbus</code></pre>
 
     <footer class="site-footer">
       <div class="container footer-shell">
-        <p style="margin: 0">
-          <strong>Lasso</strong> · Zero-dependency TypeScript / Bun 1.4.5 · Apache License 2.0
+        <p class="footer-brand" style="margin: 0">
+          <img src="assets/lasso-logo.png" alt="" width="24" height="24" />
+          <span><strong>Lasso</strong> · Zero-dependency TypeScript / Bun 1.4.5 · Apache License 2.0</span>
         </p>
         <div class="footer-links">
           <a href="https://github.com/dravengarden/lasso">Repository</a>
