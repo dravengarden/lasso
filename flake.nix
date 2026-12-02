@@ -36,7 +36,8 @@
               "tsconfig.json"
               "bunfig.toml"
             ]
-            || pkgs.lib.hasPrefix "src/" rel;
+            || pkgs.lib.hasPrefix "src/" rel
+            || pkgs.lib.hasPrefix "plugins/lasso-hooks/hooks/" rel;
         };
 
         lassoWrapped = pkgs.stdenvNoCC.mkDerivation {

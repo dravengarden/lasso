@@ -1,0 +1,5 @@
+# Isolated Bun runtime config for PreToolUse hooks when invoked directly via `bun`.
+preload = []
+
+[install]
+auto = "disable"

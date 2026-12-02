@@ -118,8 +118,8 @@ declare module "node:fs" {
     path: string,
     options: { readonly withFileTypes: true },
   ): readonly Dirent[];
-  export function readFileSync(path: string): Uint8Array;
-  export function readFileSync(path: string, encoding: "utf8"): string;
+  export function readFileSync(path: string | number): Uint8Array;
+  export function readFileSync(path: string | number, encoding: "utf8"): string;
   export function readlinkSync(path: string): string;
   export function realpathSync(path: string): string;
   export function renameSync(oldPath: string, newPath: string): void;

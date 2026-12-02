@@ -13,6 +13,9 @@ import {
   type Diagnostic,
   type WorkItemRecipe,
 } from "./dsl/index.ts";
+import { runGitHookMain } from "../plugins/lasso-hooks/hooks/pre-tool-use-git.ts";
+import { runWorktreeHookMain } from "../plugins/lasso-hooks/hooks/pre-tool-use-worktree.ts";
+import { runPreToolUseHookMain } from "../plugins/lasso-hooks/hooks/pre-tool-use.ts";
 import { parseFlags, type FlagSpec } from "./cli/parser.ts";
 import { parseOutputFormat, printDiagnostics, printJson, printTable } from "./cli/output.ts";
 import { gitOut } from "./core/git.ts";
@@ -89,6 +92,7 @@ const ROOT_COMMANDS = [
   "project",
   "worktree",
   "work-item",
+  "hook",
 ] as const;
 
 function printRootHelp(): void {
@@ -106,6 +110,7 @@ Commands:
   project       Manage registered projects (list, path, add, update, rm, sync-index)
   worktree      Manage canonical task worktrees (create, list, remove, gc)
   work-item     Manage minimal durable work items (list, new, show, path, validate, rm)
+  hook          Run built-in agent safety hooks (pre-tool-use)
 
 Global flags:
   --root <dir>  Workspace root (overrides LASSO_ROOT / COLUMBUS_ROOT and cwd discovery)
@@ -1474,6 +1479,49 @@ async function handleWorkItem(
   return 0;
 }
 
+function handleHook(argv: readonly string[]): number {
+  const sub = argv[0];
+  if (sub === undefined || sub === "-h" || sub === "--help") {
+    process.stdout.write(`Usage:
+  lasso hook pre-tool-use [--policy=combined|git|worktree]
+
+Runs the built-in TypeScript/Bun PreToolUse safety guardrail reading JSON from stdin.
+`);
+    return 0;
+  }
+  if (sub !== "pre-tool-use") {
+    process.stderr.write(
+      `error: unknown hook subcommand ${JSON.stringify(sub)} (expected pre-tool-use)\n`,
+    );
+    return 2;
+  }
+  const rest = argv.slice(1);
+  if (rest.includes("-h") || rest.includes("--help")) {
+    process.stdout.write("Usage: lasso hook pre-tool-use [--policy=combined|git|worktree]\n");
+    return 0;
+  }
+  let policy = "combined";
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i] ?? "";
+    if (arg === "--policy" && i + 1 < rest.length) {
+      policy = rest[i + 1] ?? "combined";
+      i++;
+    } else if (arg.startsWith("--policy=")) {
+      policy = arg.slice("--policy=".length);
+    } else {
+      process.stderr.write(`error: unknown flag ${JSON.stringify(arg)}\n`);
+      return 2;
+    }
+  }
+  if (policy === "combined") return runPreToolUseHookMain();
+  if (policy === "git") return runGitHookMain();
+  if (policy === "worktree") return runWorktreeHookMain();
+  process.stderr.write(
+    `error: unknown --policy ${JSON.stringify(policy)} (expected combined, git, or worktree)\n`,
+  );
+  return 2;
+}
+
 export async function runCli(argv: readonly string[]): Promise<number> {
   const { root, rest } = extractGlobalRoot(argv);
   const cmd = rest[0];
@@ -1503,6 +1551,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return handleWorktree(root, subArgv);
     case "work-item":
       return handleWorkItem(root, subArgv);
+    case "hook":
+      return handleHook(subArgv);
     default: {
       const suggestion = didYouMean(cmd, ROOT_COMMANDS);
       printDiagnostics(

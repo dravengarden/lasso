@@ -25,10 +25,10 @@ build:
 alias install := build
 
 fmt:
-    oxfmt src tests
+    oxfmt src tests plugins/lasso-hooks/hooks
 
 format-check:
-    oxfmt --check src tests
+    oxfmt --check src tests plugins/lasso-hooks/hooks
 
 lint:
     oxlint
