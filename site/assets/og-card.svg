@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1522"/>
+      <stop offset="100%" stop-color="#172033"/>
+    </linearGradient>
+    <linearGradient id="rope" x1="820" y1="150" x2="1080" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6A66D"/>
+      <stop offset="100%" stop-color="#C8551E"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <g opacity="0.14" stroke="#94A3B8" stroke-width="1">
+    <line x1="0" y1="120" x2="1200" y2="120"/>
+    <line x1="0" y1="510" x2="1200" y2="510"/>
+    <line x1="88" y1="0" x2="88" y2="630"/>
+  </g>
+  <text x="88" y="185" fill="#F08A4B" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" letter-spacing="4">MULTI-REPO WORKSPACE CLI &amp; INERT TS DSL</text>
+  <text x="88" y="275" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="76" font-weight="800" letter-spacing="-2">Lasso</text>
+  <text x="88" y="346" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="34" font-weight="500">Keep every repo fenced. Keep every agent fast.</text>
+  <text x="88" y="420" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22">Zero node_modules · Bun 1.4.5 · Pure POSIX Git Guards · 0 Python / 0 Go</text>
+  <g transform="translate(815, 165) scale(2.35)">
+    <rect x="6" y="6" width="116" height="116" rx="28" fill="#131C2D" stroke="#334155" stroke-width="2"/>
+    <path d="M 88 46 C 88 30 70 24 52 28 C 34 32 24 46 28 63 C 32 80 51 89 71 85 C 88 81 98 69 96 54 C 94 42 84 36 74 39" stroke="url(#rope)" stroke-width="9.5" stroke-linecap="round"/>
+    <path d="M 71 85 C 79 92 86 99 98 100" stroke="url(#rope)" stroke-width="9.5" stroke-linecap="round"/>
+    <circle cx="71" cy="84" r="6.5" fill="#131C2D" stroke="#F6A66D" stroke-width="3.5"/>
+    <circle cx="58" cy="56" r="10" fill="#F8FAFC"/>
+    <circle cx="58" cy="56" r="4.5" fill="#E07336"/>
+  </g>
+</svg>

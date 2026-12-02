@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="tile" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="rope" x1="28" y1="26" x2="100" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F6A66D"/>
+      <stop offset="55%" stop-color="#E07336"/>
+      <stop offset="100%" stop-color="#C2511B"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#tile)" stroke="#334155" stroke-width="2"/>
+  <!-- Outer taut lasso loop -->
+  <path
+    d="M 88 46 C 88 30 70 24 52 28 C 34 32 24 46 28 63 C 32 80 51 89 71 85 C 88 81 98 69 96 54 C 94 42 84 36 74 39"
+    stroke="url(#rope)"
+    stroke-width="9.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Lead rope exiting through the honda knot -->
+  <path
+    d="M 71 85 C 79 92 86 99 98 100"
+    stroke="url(#rope)"
+    stroke-width="9.5"
+    stroke-linecap="round"
+  />
+  <!-- Honda knot ring -->
+  <circle cx="71" cy="84" r="6.5" fill="#0F172A" stroke="#F6A66D" stroke-width="3.5"/>
+  <!-- Guarded workspace anchor node inside loop -->
+  <circle cx="58" cy="56" r="10" fill="#F8FAFC"/>
+  <circle cx="58" cy="56" r="4.5" fill="#E07336"/>
+</svg>

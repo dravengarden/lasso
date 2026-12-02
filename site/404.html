@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="icon" href="assets/lasso-mark.svg" type="image/svg+xml" />
+    <script>
+      try {
+        var t = localStorage.getItem("lasso-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+    <link rel="stylesheet" href="styles.css" />
+    <title>404 — Lasso</title>
+  </head>
+  <body>
+    <main class="container" style="padding: 96px 0; max-width: 640px">
+      <img src="assets/lasso-mark.svg" alt="" width="56" height="56" style="margin-bottom: 20px" />
+      <p class="eyebrow">404 · Not found</p>
+      <h1 style="font-size: 40px">That page is outside the fence.</h1>
+      <p class="hero-lead" style="margin-bottom: 28px">
+        The path you requested does not exist in the Lasso documentation site.
+      </p>
+      <div class="hero-actions" style="margin: 0">
+        <a class="button button-primary" href="./">Back to Lasso home</a>
+        <a class="button button-quiet" href="https://github.com/dravengarden/lasso">Open GitHub repository</a>
+      </div>
+    </main>
+  </body>
+</html>

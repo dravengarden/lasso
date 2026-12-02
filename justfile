@@ -43,7 +43,10 @@ test:
 docs-index-check:
     bash scripts/check-docs-index.sh
 
-verify: format-check lint typecheck test docs-index-check
+site-check:
+    bash scripts/check-site.sh
+
+verify: format-check lint typecheck test docs-index-check site-check
     @echo "verify ok"
 
 doctor:

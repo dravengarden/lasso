@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="Lasso is a slim, zero-dependency multi-repo Git workspace CLI, inert TypeScript DSL library, and runtime-agnostic safety guardrail for multi-agent hosts."
+    />
+    <meta name="theme-color" content="#faf8f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c1118" media="(prefers-color-scheme: dark)" />
+    <meta property="og:title" content="Lasso — Keep every repo fenced. Keep every agent fast." />
+    <meta
+      property="og:description"
+      content="Zero-dependency multi-repo Git workspace CLI, inert TypeScript DSL, POSIX Git guards, and Bun PreToolUse safety hooks."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://dravengarden.github.io/lasso/" />
+    <meta property="og:image" content="https://dravengarden.github.io/lasso/assets/og-card.svg" />
+    <link rel="canonical" href="https://dravengarden.github.io/lasso/" />
+    <link rel="icon" href="assets/lasso-mark.svg" type="image/svg+xml" />
+    <script>
+      try {
+        var t = localStorage.getItem("lasso-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+    <link rel="stylesheet" href="styles.css" />
+    <title>Lasso — Multi-repo workspace CLI &amp; inert TS DSL</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container nav-shell">
+        <a class="brand" href="./" aria-label="Lasso home">
+          <img class="brand-mark" src="assets/lasso-mark.svg" alt="" width="32" height="32" />
+          <span>Lasso</span>
+        </a>
+
+        <nav class="nav-links" id="site-nav" data-site-nav aria-label="Primary navigation">
+          <a href="#quick-start">Quick start</a>
+          <a href="#pillars">Architecture</a>
+          <a href="#diagnostics">TS DSL</a>
+          <a href="#cli">CLI</a>
+          <a href="#boundary">Boundary</a>
+          <a href="#docs">Docs</a>
+        </nav>
+
+        <div class="header-controls">
+          <div class="theme-switch" role="group" aria-label="Color theme">
+            <button class="theme-btn" type="button" data-theme-choice="auto" aria-pressed="true">Auto</button>
+            <button class="theme-btn" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+            <button class="theme-btn" type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+          </div>
+          <a class="nav-github" href="https://github.com/dravengarden/lasso">
+            GitHub <span aria-hidden="true">↗</span>
+          </a>
+          <button
+            class="menu-toggle"
+            type="button"
+            data-menu-toggle
+            aria-expanded="false"
+            aria-controls="site-nav"
+            aria-label="Open navigation"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <span class="eyebrow">Multi-repo workspace CLI &amp; inert TS DSL</span>
+            <h1>Keep every repo fenced.<br /><em>Keep every agent fast.</em></h1>
+            <p class="hero-lead">
+              Lasso owns the host-state and workspace-contract layer that individual coding agents do not see across repositories: declarative project registries, pure POSIX <code>/bin/sh</code> Git guards, conservative cross-repo worktree GC, and zero-eval TypeScript contracts.
+            </p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="#quick-start">Get started <span aria-hidden="true">→</span></a>
+              <a class="button button-quiet" href="https://github.com/dravengarden/lasso/blob/main/docs/ai-ts-dsl-spec.md">Read the DSL spec</a>
+            </div>
+            <ul class="hero-facts" aria-label="Measured facts">
+              <li><strong>Zero</strong> <code>node_modules</code></li>
+              <li><strong>Bun 1.4.5</strong> · strict TS</li>
+              <li><strong>0 Python / 0 Go</strong></li>
+              <li><strong>835</strong> worktrees GC in 4.66 s</li>
+              <li>Linux &amp; macOS</li>
+            </ul>
+          </div>
+
+          <aside class="hero-card" aria-label="Lasso identity and metrics">
+            <div class="mark-frame">
+              <img
+                src="assets/lasso-mark.svg"
+                alt="Lasso emblem: a warm copper rope loop tied around a guarded anchor node on a dark slate tile"
+                width="184"
+                height="184"
+              />
+            </div>
+            <p class="hero-card-title">One slim boundary across every runtime</p>
+            <p class="hero-card-copy">
+              Works identically under Claude Code, Codex, Antigravity, Grok, and plain terminal shells.
+            </p>
+            <dl class="hero-metrics">
+              <div>
+                <dt>API</dt>
+                <dd>v2</dd>
+              </div>
+              <div>
+                <dt>Bundle</dt>
+                <dd>~270 KB</dd>
+              </div>
+              <div>
+                <dt>Eval</dt>
+                <dd>Zero</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="quick-start">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">Quick start</span>
+              <h2>From flake to guarded workspace in seconds.</h2>
+            </div>
+            <p>
+              Run Lasso from Nix on managed development hosts, drop a single offline baseline glibc binary onto Ubuntu servers, or mirror <code>src/dsl/</code> directly into your monorepo with zero package manager lock-in.
+            </p>
+          </div>
+
+          <div data-tabs>
+            <div class="tab-list" role="tablist" aria-label="Quick start modes">
+              <button role="tab" id="tab-nix" aria-controls="panel-nix" aria-selected="true" tabindex="0">Nix flake</button>
+              <button role="tab" id="tab-standalone" aria-controls="panel-standalone" aria-selected="false" tabindex="-1">Standalone Linux</button>
+              <button role="tab" id="tab-dsl" aria-controls="panel-dsl" aria-selected="false" tabindex="-1">Workspace DSL</button>
+              <button role="tab" id="tab-hooks" aria-controls="panel-hooks" aria-selected="false" tabindex="-1">PreToolUse Hooks</button>
+            </div>
+
+            <div class="code-card" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix">
+              <div class="code-card-head">
+                <span>terminal — NixOS / macOS</span>
+                <button class="copy-button" type="button" data-copy="#code-nix">Copy</button>
+              </div>
+              <pre id="code-nix"><code><span class="c"># verify version &amp; capabilities directly from the flake</span>
+nix run github:dravengarden/lasso -- version --format=json
+
+<span class="c"># bootstrap stable checkouts and install pure POSIX /bin/sh Git guards</span>
+lasso setup
+lasso guard status
+
+<span class="c"># validate workspace contracts &amp; index parity (strictly read-only)</span>
+lasso validate --format=json
+lasso worktree gc --min-age 168h   <span class="c"># dry-run by default</span></code></pre>
+            </div>
+
+            <div class="code-card" role="tabpanel" id="panel-standalone" aria-labelledby="tab-standalone" hidden>
+              <div class="code-card-head">
+                <span>terminal — offline x86_64-linux glibc SEA</span>
+                <button class="copy-button" type="button" data-copy="#code-standalone">Copy</button>
+              </div>
+              <pre id="code-standalone"><code><span class="c"># build a self-contained baseline Linux binary with zero /nix/store/ links</span>
+nix build github:dravengarden/lasso#standalone
+
+<span class="c"># verify dynamic linker &amp; startup isolation before installing on Ubuntu/OVH</span>
+readelf -l ./result/bin/lasso | grep interpreter
+<span class="c"># [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]</span>
+
+install -o root -g root -m 0755 ./result/bin/lasso /usr/local/bin/lasso
+lasso version --format=json</code></pre>
+            </div>
+
+            <div class="code-card" role="tabpanel" id="panel-dsl" aria-labelledby="tab-dsl" hidden>
+              <div class="code-card-head">
+                <span>lasso.config.ts &amp; project-defs/api/project.ts</span>
+                <button class="copy-button" type="button" data-copy="#code-dsl">Copy</button>
+              </div>
+              <pre id="code-dsl"><code><span class="c">// lasso.config.ts — parsed without executing user code</span>
+<span class="k">import</span> { defineWorkspace } <span class="k">from</span> <span class="s">"./schema/lasso-dsl/contracts.ts"</span>;
+
+<span class="k">export const</span> workspace = defineWorkspace({
+  version: 1,
+  name: <span class="s">"columbus"</span>,
+  runtimes: [<span class="s">"antigravity"</span>, <span class="s">"claude"</span>, <span class="s">"codex"</span>, <span class="s">"grok"</span>],
+});
+
+<span class="c">// project-defs/api/project.ts — indexed into ProjectId by `lasso project sync-index`</span>
+<span class="k">import</span> { defineProject } <span class="k">from</span> <span class="s">"../../schema/lasso-dsl/contracts.ts"</span>;
+
+<span class="k">export const</span> project = defineProject({
+  kind: <span class="s">"external"</span>,
+  repo: <span class="s">"git@github.com:org/api.git"</span>,
+  defaultBranch: <span class="s">"main"</span>,
+});</code></pre>
+            </div>
+
+            <div class="code-card" role="tabpanel" id="panel-hooks" aria-labelledby="tab-hooks" hidden>
+              <div class="code-card-head">
+                <span>plugins/lasso-hooks/hooks/hooks.json — zero Python</span>
+                <button class="copy-button" type="button" data-copy="#code-hooks">Copy</button>
+              </div>
+              <pre id="code-hooks"><code><span class="c"># Built directly into the hardened `lasso` binary (with isolated `bun` fallback)</span>
+echo <span class="s">'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}'</span> \
+  | lasso hook pre-tool-use
+
+<span class="c"># Output:</span>
+{<span class="k">"decision"</span>:<span class="e">"deny"</span>,<span class="k">"reason"</span>:<span class="s">"Force-push is disabled because another machine or agent may own the remote ref."</span>,...}</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="pillars">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">Architecture</span>
+              <h2>Six focused primitives. Zero bloat.</h2>
+            </div>
+            <p>
+              Every component is built from Bun/Node standard modules with strict compiler settings (<code>exactOptionalPropertyTypes</code>, <code>noUncheckedIndexedAccess</code>, <code>erasableSyntaxOnly</code>, <code>"types": []</code>).
+            </p>
+          </div>
+
+          <div class="pillar-grid">
+            <article class="pillar-card">
+              <span class="pillar-num">01</span>
+              <h3>Declarative Project Registry</h3>
+              <p>
+                Author external clones and subdir projects in <code>project.ts</code>, synthesize a drift-checked <code>ProjectId</code> union in <code>project-defs/index.ts</code>, and preserve full API 2 compatibility for legacy <code>project.toml</code>.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">02</span>
+              <h3>Pure POSIX Git Guards</h3>
+              <p>
+                <code>lasso guard install</code> writes self-contained <code>#!/bin/sh</code> <code>pre-commit</code>, <code>reference-transaction</code>, and <code>pre-push</code> hooks directly into common Git dirs—protecting stable primaries and blocking shared <code>refs/stash</code>.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">03</span>
+              <h3>Worktree Hygiene &amp; Fast GC</h3>
+              <p>
+                Cross-repo worktree inventory and conservative garbage collection with <code>/proc</code> liveness, submodule/gitlink guards, private-ref checks, and reflog mtime tracking—verified across 835 live worktrees in 4.66 s.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">04</span>
+              <h3>Inert AI-Friendly TS DSL</h3>
+              <p>
+                <code>src/dsl/</code> pairs a zero-eval declarative TS parser with closed-object checks, <code>deepFreeze</code>, hop-by-hop anti-bounce symlink containment, and a 4-part JSDoc linter so agents write valid manifests on the first try.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">05</span>
+              <h3>Zero-Python Agent Hooks</h3>
+              <p>
+                <code>lasso hook pre-tool-use</code> enforces read-only fast paths, stable-checkout fences (including dangling symlinks), inline Git alias blocks, and NixOS transaction guards across Claude, Codex, and Grok.
+              </p>
+            </article>
+
+            <article class="pillar-card">
+              <span class="pillar-num">06</span>
+              <h3>Hardened Delivery</h3>
+              <p>
+                Startup isolation strips <code>BUN_OPTIONS</code> and blocks ambient <code>bunfig.toml</code> preloads and <code>.env</code> autoloading on both Nix-wrapped bundles and standalone Linux executables.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="diagnostics">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">AI-friendly diagnostics</span>
+              <h2>Errors designed for one-turn self-repair.</h2>
+            </div>
+            <p>
+              Every CLI argument error and schema violation returns a deterministic structured diagnostic with exact field path, closest typo match, concrete fix command, and automatic secret redaction.
+            </p>
+          </div>
+
+          <div data-tabs>
+            <div class="tab-list" role="tablist" aria-label="Diagnostic examples">
+              <button role="tab" id="tab-diag-cli" aria-controls="panel-diag-cli" aria-selected="true" tabindex="0">Wrong CLI args</button>
+              <button role="tab" id="tab-diag-schema" aria-controls="panel-diag-schema" aria-selected="false" tabindex="-1">Contract typo</button>
+              <button role="tab" id="tab-diag-redact" aria-controls="panel-diag-redact" aria-selected="false" tabindex="-1">Secret redaction</button>
+            </div>
+
+            <div class="diag-split" role="tabpanel" id="panel-diag-cli" aria-labelledby="tab-diag-cli">
+              <div class="code-card">
+                <div class="code-card-head"><span>agent mistake</span></div>
+                <pre><code><span class="c"># Agent passes project as 2nd positional arg</span>
+$ lasso worktree create my-task columbus</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-card-head"><span>lasso self-repairing diagnostic</span></div>
+                <pre><code><span class="e">[INVALID_POSITIONAL_ARGS]</span> &lt;argv&gt;#positionals
+  message:  `lasso worktree create` accepts 1 positional arg (&lt;name&gt;) and requires `--project &lt;project&gt;`.
+  got:      2 positional arg(s)
+  expected: lasso worktree create &lt;name&gt; --project &lt;project&gt;
+  <span class="ok">fix:</span>      Pass project via flag: `lasso worktree create my-task --project columbus`.</code></pre>
+              </div>
+            </div>
+
+            <div class="diag-split" role="tabpanel" id="panel-diag-schema" aria-labelledby="tab-diag-schema" hidden>
+              <div class="code-card">
+                <div class="code-card-head"><span>project-defs/api/project.ts</span></div>
+                <pre><code><span class="k">export const</span> project = defineProject({
+  kind: <span class="s">"external"</span>,
+  repo: <span class="s">"git@github.com:org/api.git"</span>,
+  <span class="e">defaultBrnch</span>: <span class="s">"main"</span>,
+});</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-card-head"><span>lasso validate</span></div>
+                <pre><code><span class="e">[UNEXPECTED_PROPERTY]</span> project-defs/api/project.ts#defaultBrnch
+  message:     Unexpected property `"defaultBrnch"`.
+  didYouMean:  <span class="k">"defaultBranch"</span>
+  <span class="ok">fix:</span>         Rename `"defaultBrnch"` to `"defaultBranch"`.</code></pre>
+              </div>
+            </div>
+
+            <div class="diag-split" role="tabpanel" id="panel-diag-redact" aria-labelledby="tab-diag-redact" hidden>
+              <div class="code-card">
+                <div class="code-card-head"><span>accidental credential in repo URL</span></div>
+                <pre><code><span class="k">export const</span> project = defineProject({
+  kind: <span class="s">"external"</span>,
+  repo: <span class="e">"https://user:ghp_secret123@github.com/org/api.git"</span>,
+  defaultBranch: <span class="s">"main"</span>,
+});</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-card-head"><span>redacted diagnostic output</span></div>
+                <pre><code><span class="e">[CREDENTIAL_IN_URL]</span> project-defs/api/project.ts#repo
+  message:  Repository URL must not embed credentials or userinfo.
+  got:      <span class="s">"https://[REDACTED]@github.com/org/api.git"</span>
+  <span class="ok">fix:</span>      Use SSH (`git@github.com:...`) or credential-free HTTPS.</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="cli">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">CLI reference</span>
+              <h2>Nine predictable commands, table &amp; JSON output.</h2>
+            </div>
+            <p>
+              Human-readable tables by default, clean machine-parseable <code>--format=json</code> on stdout, and status notes strictly on stderr.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="cli-table">
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th>What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>lasso version</td>
+                  <td>Print CLI version, API version (<code>2</code>), Bun runtime, build revision, and feature flags.</td>
+                </tr>
+                <tr>
+                  <td>lasso doctor</td>
+                  <td>Inspect workspace root precedence (<code>--root</code>, <code>LASSO_ROOT</code>, cwd walk), format, and toolchain health.</td>
+                </tr>
+                <tr>
+                  <td>lasso validate</td>
+                  <td>Read-only inert validation of <code>lasso.config.ts</code>, <code>project-defs/</code>, index parity, and work items.</td>
+                </tr>
+                <tr>
+                  <td>lasso setup</td>
+                  <td>Idempotently clone missing external repositories into <code>projects/</code> and install POSIX Git guards.</td>
+                </tr>
+                <tr>
+                  <td>lasso guard</td>
+                  <td>Install, inspect, or remove pure <code>/bin/sh</code> <code>pre-commit</code>, <code>reference-transaction</code>, and <code>pre-push</code> hooks.</td>
+                </tr>
+                <tr>
+                  <td>lasso project</td>
+                  <td><code>list</code>, <code>path</code>, <code>add</code>, <code>update</code> (safe fast-forward only), <code>rm</code>, and <code>sync-index [--check]</code>.</td>
+                </tr>
+                <tr>
+                  <td>lasso worktree</td>
+                  <td>Create, list, remove, or conservatively garbage-collect canonical task worktrees across every repo.</td>
+                </tr>
+                <tr>
+                  <td>lasso work-item</td>
+                  <td>Create, list, show, validate, or remove minimal durable Git-tracked coordination records.</td>
+                </tr>
+                <tr>
+                  <td>lasso hook pre-tool-use</td>
+                  <td>Execute the built-in zero-Python TypeScript/Bun PreToolUse safety guardrail over JSON stdin.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-tint" id="boundary">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">Scope discipline</span>
+              <h2>Slim by contract, not by accident.</h2>
+            </div>
+            <p>
+              Lasso stays durable by refusing to duplicate what coding agent runtimes or host infrastructure layers already own natively.
+            </p>
+          </div>
+
+          <div class="boundary-grid">
+            <div class="boundary-card">
+              <h3>What Lasso owns</h3>
+              <ul class="boundary-list">
+                <li>Workspace identity, declarative project registry, and deterministic <code>ProjectId</code> indexing</li>
+                <li>Runtime-agnostic POSIX <code>/bin/sh</code> Git safety hooks on stable checkouts</li>
+                <li>Cross-repo worktree inventory and conservative fallback garbage collection</li>
+                <li>Zero-eval inert TS DSL library (<code>src/dsl/</code>) and built-in TS/Bun PreToolUse guardrails</li>
+                <li>Minimal durable Git handoffs (<code>work-items/</code>) for cross-session blockers and decisions</li>
+              </ul>
+            </div>
+
+            <div class="boundary-card">
+              <h3>What Lasso explicitly excludes</h3>
+              <ul class="boundary-list">
+                <li>Live task plans, session transcripts, chat threads, or agent memory state</li>
+                <li>Third-layer package managers or remote runtime plugin downloads</li>
+                <li>NixOS host configurations, cloud resource registries, and deployment transactions</li>
+                <li>Arbitrary runtime execution of workspace config files during CLI inspection</li>
+                <li>Silent auto-stashing, destructive resets, or force-pushing shared branches</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="docs">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <span class="section-kicker">Documentation</span>
+              <h2>Read the contracts and specifications.</h2>
+            </div>
+            <p>
+              Every normative invariant, security guarantee, and DSL grammar rule lives in versioned Markdown indexed and verified on every commit.
+            </p>
+          </div>
+
+          <div class="docs-grid">
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/docs/architecture.md">
+              <strong>Architecture →</strong>
+              <span>Layered TS/Bun modules, Nix packaging, and consumer mirror boundary.</span>
+            </a>
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/docs/ai-ts-dsl-spec.md">
+              <strong>AI TS DSL Spec →</strong>
+              <span>Inert grammar, closed schemas, JSDoc rules, and self-repairing diagnostics.</span>
+            </a>
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/docs/contracts/requirements.md">
+              <strong>Normative Requirements →</strong>
+              <span>Core CR-1..CR-9 guarantees and runtime-neutral execution contracts.</span>
+            </a>
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/SECURITY.md">
+              <strong>Security Policy →</strong>
+              <span>Zero-eval parsing, startup isolation, symlink containment, and redaction.</span>
+            </a>
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/CONTRIBUTING.md">
+              <strong>Contributing →</strong>
+              <span>Pinned Nix dev shell, zero-dependency rules, and verification workflow.</span>
+            </a>
+            <a class="doc-link" href="https://github.com/dravengarden/lasso/blob/main/CHANGELOG.md">
+              <strong>Changelog →</strong>
+              <span>v1.0.0 TS/Bun rewrite milestones, GC benchmarks, and hook migration.</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-shell">
+        <p style="margin: 0">
+          <strong>Lasso</strong> · Zero-dependency TypeScript / Bun 1.4.5 · Apache License 2.0
+        </p>
+        <div class="footer-links">
+          <a href="https://github.com/dravengarden/lasso">Repository</a>
+          <a href="https://github.com/dravengarden/lasso/blob/main/docs/INDEX.md">Docs Index</a>
+          <a href="https://github.com/dravengarden/lasso/blob/main/SECURITY.md">Security</a>
+          <a href="https://github.com/dravengarden/lasso/blob/main/LICENSE">License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>
