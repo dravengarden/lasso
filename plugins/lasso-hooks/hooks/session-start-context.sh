@@ -118,10 +118,10 @@ resolve_workspace_root() {
         printf '%s\n' "$COLUMBUS_ROOT"
         return
     fi
-    # Walk up from the current repo for project-defs/registry.toml.
+    # Walk up from the current repo for a Lasso workspace root (TS or legacy TOML).
     dir=$repo
     while [[ -n $dir && $dir != / ]]; do
-        if [[ -f $dir/project-defs/registry.toml ]]; then
+        if [[ -f $dir/lasso.config.ts || -f $dir/project-defs/index.ts || -f $dir/project-defs/registry.toml ]]; then
             printf '%s\n' "$dir"
             return
         fi
@@ -138,7 +138,7 @@ if [[ $worktree_kind == primary ]]; then
         elif [[ $repo == "$workspace_root"/projects/* ]]; then
             relative=${repo#"$workspace_root"/projects/}
             project=${relative%%/*}
-            [[ -f $workspace_root/project-defs/$project/project.toml ]] && protected=true
+            { [[ -f $workspace_root/project-defs/$project/project.ts || -f $workspace_root/project-defs/$project/project.toml ]]; } && protected=true
         fi
     fi
     if [[ $protected == true ]]; then
