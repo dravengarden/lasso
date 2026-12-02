@@ -10,8 +10,8 @@
       name="description"
       content="Lasso is a slim, zero-dependency multi-repo Git workspace CLI, inert TypeScript DSL library, and runtime-agnostic safety guardrail for multi-agent hosts."
     />
-    <meta name="theme-color" content="#fffaf0" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#100d1f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e0b1a" media="(prefers-color-scheme: dark)" />
     <meta property="og:title" content="Lasso — Keep every repo fenced. Keep every agent fast." />
     <meta
       property="og:description"
@@ -28,7 +28,7 @@
         if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=3" />
     <title>Lasso — Multi-repo workspace CLI &amp; inert TS DSL</title>
   </head>
   <body>
@@ -79,7 +79,7 @@
       <section class="hero">
         <div class="container hero-grid">
           <div>
-            <span class="eyebrow">Multi-repo workspace CLI &amp; inert TS DSL</span>
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Multi-repo workspace CLI · Inert TS DSL</span>
             <h1>Keep every repo fenced.<br /><em>Keep every agent fast.</em></h1>
             <p class="hero-lead">
               Lasso owns the host-state and workspace-contract layer that individual coding agents do not see across repositories: declarative project registries, pure POSIX <code>/bin/sh</code> Git guards, conservative cross-repo worktree GC, and zero-eval TypeScript contracts.
@@ -91,21 +91,23 @@
             <ul class="hero-facts" aria-label="Measured facts">
               <li><strong>Zero</strong> <code>node_modules</code></li>
               <li><strong>Bun 1.4.5</strong> · strict TS</li>
-              <li><strong>0 Python / 0 Go</strong></li>
-              <li><strong>835</strong> worktrees GC in 4.66 s</li>
-              <li>Linux &amp; macOS</li>
+              <li><strong>835</strong> worktrees / 4.66 s</li>
+              <li><strong>0</strong> Python · <strong>0</strong> Go</li>
             </ul>
           </div>
 
-          <aside class="hero-visual" aria-label="Lasso emblem and metrics">
+          <aside class="hero-stage-card" aria-label="Lasso emblem and metrics">
             <div class="logo-stage">
               <img
                 src="assets/lasso-logo.png"
                 alt="Purple star wrapped with a golden lasso"
-                width="265"
-                height="265"
+                width="212"
+                height="212"
               />
             </div>
+            <p class="stage-caption">
+              <strong>One slim fence across every runtime</strong> — Claude Code, Codex, Antigravity, Grok, and shell.
+            </p>
             <dl class="hero-metrics">
               <div>
                 <dt>API</dt>
@@ -513,6 +515,6 @@ $ lasso worktree create my-task columbus</code></pre>
       </div>
     </footer>
 
-    <script src="app.js" defer></script>
+    <script src="app.js?v=3" defer></script>
   </body>
 </html>
