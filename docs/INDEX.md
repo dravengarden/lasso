@@ -7,29 +7,30 @@ description: Documentation index for the Lasso product repository.
 
 ## Scope
 
-Product documentation for **Lasso**, a slim multi-repo Git workspace CLI,
-inert TypeScript DSL library, and zero-Python safety guardrail for multi-agent
-hosts.
+Product documentation for **Lasso** — a Nix-first, vendor-neutral multi-repo
+workspace CLI, statically parsed TypeScript DSL, and safety guardrail for teams
+and AI coding agents.
 
 ## Reading order
 
-1. [`../README.md`](../README.md) — overview, quick start, and CLI reference
-2. [`architecture.md`](architecture.md) — module layers, packaging, and mirror boundary
-3. [`ai-ts-dsl-spec.md`](ai-ts-dsl-spec.md) — AI-friendly TypeScript DSL specification (`lasso/dsl`)
-4. [`contracts/requirements.md`](contracts/requirements.md) — normative contract
-5. [`contracts/agent-runtimes.md`](contracts/agent-runtimes.md) — runtime-neutral execution model
+1. [`../README.md`](../README.md) — overview, production proof, design pillars, and CLI reference
+2. [`getting-started.md`](getting-started.md) — zero-background setup and daily multi-agent workflow
+3. [`ai-ts-dsl-spec.md`](ai-ts-dsl-spec.md) — TypeScript DSL guide, static AST parsing, and normative spec
+4. [`plugins-and-ecosystem.md`](plugins-and-ecosystem.md) — `lasso-core`, `lasso-hooks`, and ecosystem composition
+5. [`architecture.md`](architecture.md) — module layers, Nix packaging, and consumer mirror boundary
 
-## Architecture & contracts
+## Guides & architecture
 
-- [`architecture.md`](architecture.md) — layered TS/Bun architecture and delivery model
-- [`ai-ts-dsl-spec.md`](ai-ts-dsl-spec.md) — zero-eval inert TS DSL specification
-- [`contracts/requirements.md`](contracts/requirements.md) — normative workspace contract
-- [`contracts/agent-runtimes.md`](contracts/agent-runtimes.md) — multi-runtime boundary
+- [`getting-started.md`](getting-started.md) — step-by-step introduction for new users
+- [`ai-ts-dsl-spec.md`](ai-ts-dsl-spec.md) — static TypeScript DSL guide and normative specification
+- [`plugins-and-ecosystem.md`](plugins-and-ecosystem.md) — built-in plugins and extending Lasso in your stack
+- [`architecture.md`](architecture.md) — layered architecture and Nix-first delivery model
 
-## Design
+## Contracts & design
 
-- [`design/instance-patterns.md`](design/instance-patterns.md) — workspace instance patterns
-- [`design/columbus-on-lasso.md`](design/columbus-on-lasso.md) — Columbus instance boundary
+- [`contracts/requirements.md`](contracts/requirements.md) — core scope boundaries and invariants
+- [`contracts/agent-runtimes.md`](contracts/agent-runtimes.md) — vendor-neutral multi-agent runtime matrix
+- [`design/instance-patterns.md`](design/instance-patterns.md) — production multi-repo workspace patterns
 
 ## Project governance
 

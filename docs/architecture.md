@@ -1,60 +1,79 @@
 # Lasso Architecture
 
-Lasso is organized as a slim, layered TypeScript codebase compiled and executed
-with Bun 1.4.5 and zero third-party `node_modules` dependencies.
+Lasso is designed as a small, dependable substrate for multi-repository
+engineering and multi-agent development hosts: **Nix-first**, **minimal
+dependencies**, **vendor-neutral**, and **statically validated**.
 
-## Design boundary
+## Scope boundary
 
-Lasso owns **host-level multi-repo mechanics** and **shared contract
-primitives**. It explicitly excludes:
+Lasso owns **multi-repo workspace mechanics** and **declarative contract
+primitives**. It explicitly stays out of:
 
-- Agent chat/session/task execution state (owned by Claude Code, Codex,
-  Antigravity, Grok, and Cowboy)
-- Host infrastructure, NixOS modules, cloud registries, and deployment
-  transactions (owned by workspace instances such as Columbus)
-- Third-layer package managers or plugin marketplaces
+- Agent chat threads, task plans, subagent orchestration, and memory (owned by
+  your agent runtimes and orchestrators)
+- Host infrastructure, NixOS system configs, cloud resource inventories, and
+  deployment pipelines (owned by your workspace instance)
+- Heavy build systems or third-layer package managers
 
-## Module layers
+## Layered enforcement model
+
+Safety does not depend on any single AI vendor or shell wrapper:
+
+1. **Git layer (`lasso guard install`)** — Pure POSIX `/bin/sh` hooks
+   (`pre-commit`, `reference-transaction`, `pre-push`) protect clean primary
+   checkouts, block stray stashes, and guard default branches for *every* tool
+   and human.
+2. **CLI & Static TS DSL (`lasso`, `src/dsl/`)** — Self-checking CLI commands
+   and zero-eval contract validation catch mistakes with single-turn
+   self-repairing diagnostics.
+3. **Optional Harness Plugins (`plugins/lasso-core`, `plugins/lasso-hooks`)** —
+   Portable skills and fail-closed `PreToolUse` / `SessionStart` hooks give
+   hook-capable coding agents immediate workspace context and pre-execution
+   guardrails.
+
+## Module layout
 
 ```text
 src/
-├── dsl/          Zero-dependency contract & diagnostic library (mirrored by consumers)
+├── dsl/          Self-contained static TypeScript DSL library (zero node_modules)
 │   ├── index.ts          Public barrel
 │   ├── contracts.ts      WorkspaceConfig, Project, WorkItem schemas & validators
-│   ├── inert-parser.ts   Zero-eval declarative TS lexer/parser & adapter checker
-│   ├── schema.ts         Closed-object check, deepFreeze, defineEnum, plain-JSON guard
-│   ├── diagnostics.ts    Redacting self-repairing Diagnostic & didYouMean
-│   ├── fs-guard.ts       Hop-by-hop anti-bounce symlink containment & parity check
-│   ├── emit.ts           Allowlisted atomic emitter with pure read-only --check
+│   ├── inert-parser.ts   Static zero-eval TS contract lexer/parser
+│   ├── schema.ts         Closed-object validation, deepFreeze, defineEnum
+│   ├── diagnostics.ts    Redacting self-repairing diagnostics & didYouMean
+│   ├── fs-guard.ts       Anti-bounce symlink containment & registry parity
+│   ├── emit.ts           Allowlisted atomic emitter with read-only --check
 │   ├── jsdoc-lint.ts     4-part JSDoc linter for contract schemas
-│   └── runtime.d.ts      Minimal strict Node/Bun ambient types ("types": [])
+│   └── runtime.d.ts      Minimal strict ambient types ("types": [])
 ├── core/         Workspace & Git mechanics
-│   ├── git.ts            Safe subprocess Git helpers
-│   ├── root.ts           Dual-format (TS + legacy TOML) root discovery & loading
+│   ├── git.ts            Safe subprocess Git runner
+│   ├── root.ts           Workspace root discovery & contract loader
 │   ├── guard.ts          Pure POSIX /bin/sh Git hook installer & verifier
-│   ├── projects.ts       Project add/rm/list/path/update/sync-index
+│   ├── projects.ts       Project registry CRUD, fast-forward updates, index sync
 │   ├── worktree.ts       Cross-repo worktree inventory & conservative GC
-│   └── work-items.ts     Durable work-item CRUD & validation
-├── legacy/       API 2 read/write codecs for lasso.toml, project.toml, item.yaml
-├── cli/          Self-repairing flag parser and table/json/yaml output helpers
-└── main.ts       CLI router (including `lasso hook pre-tool-use`)
+│   └── work-items.ts     Durable Git-tracked work items
+├── cli/          Self-repairing flag parser & table/JSON/YAML formatters
+└── main.ts       CLI router & built-in `lasso hook pre-tool-use`
 
 plugins/
-├── lasso-core/   Runtime-neutral skills (project, work-item, verify-change)
-└── lasso-hooks/  Zero-Python TS/Bun PreToolUse guardrails + POSIX SessionStart hook
+├── lasso-core/   Portable agent skills (project, work-item, verify-change)
+└── lasso-hooks/  Fail-closed PreToolUse & SessionStart harness guardrails
 ```
 
-## Packaging & delivery
+## Nix-first packaging & delivery
 
-| Artifact | Flake output | Target hosts | Isolation mechanism |
-|---|---|---|---|
-| **Hardened Bun wrapper** | `.#default` | NixOS & Nix-managed macOS/Linux (`hawk`, `falcon`) | `env -u BUN_OPTIONS bun --config=<store>/lasso-bunfig.toml --no-env-file` |
-| **Standalone ELF** | `.#standalone` | Non-Nix `x86_64-linux` hosts (`ovh`) | Offline `--compile-executable-path` unpatched baseline Bun + `--no-compile-autoload-dotenv` + `--no-compile-autoload-bunfig` |
-| **Pinned Bun runtime** | `.#bun` | Consuming dev shells (e.g. Columbus) | Official Bun 1.4.5 archive pinned by SHA-256 in `nix/bun.nix` |
+Lasso is packaged through a single pinned `flake.nix` with minimal runtime
+dependencies:
+
+| Output | Target | Isolation & behavior |
+|---|---|---|
+| `packages.default` | NixOS & Nix-managed Linux / macOS hosts | Thin wrapper stripping `BUN_OPTIONS`, loading an immutable Nix-store `bunfig.toml`, and passing `--no-env-file` so untrusted repo configs can never hijack execution |
+| `packages.standalone` | Non-Nix `x86_64-linux` hosts | Offline single-file baseline glibc executable (`--no-compile-autoload-dotenv`, `--no-compile-autoload-bunfig`) with zero `/nix/store/` links |
+| `devShells.default` | Contributors & CI | Pinned Bun, `tsgo`, `oxlint`, `oxfmt`, `just`, `shellcheck`, and `nixfmt` |
 
 ## Consumer mirror boundary
 
-Workspace instances like Columbus vendor `src/dsl/`, `plugins/lasso-core/`, and
-`plugins/lasso-hooks/` from their pinned `flake.lock` Lasso revision and verify
-**byte-for-byte parity** in CI (`check-harness-plugin.sh`). No npm registry or
-runtime download is required.
+Consuming workspaces can pin Lasso in `flake.lock` and mirror `src/dsl/`,
+`plugins/lasso-core/`, and `plugins/lasso-hooks/` directly into their own
+repository, checking byte-for-byte parity in CI. No external package registry
+or runtime download is required.
