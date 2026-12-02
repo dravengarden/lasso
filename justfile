@@ -1,35 +1,56 @@
-# Lasso product task runner
+# Lasso product task runner (TypeScript / Bun 1.4.5)
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 default:
     @just --list
 
+# Bundle local ./bin/lasso wrapper for development
 build:
-    go build -ldflags "-X github.com/dravengarden/lasso/internal/cli.Version=0.2.0 -X github.com/dravengarden/lasso/internal/cli.BuildRevision=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" -o bin/ ./cmd/...
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+    mkdir -p bin dist
+    bun build ./src/main.ts \
+        --target=bun \
+        --outfile=./dist/lasso.js \
+        --define 'LASSO_BUILD_VERSION="1.0.0"' \
+        --define "LASSO_BUILD_REVISION=\"${rev}\""
+    bun_bin=$(command -v bun)
+    cat > bin/lasso <<WRAPPER
+    #!/bin/sh
+    exec env -u BUN_OPTIONS "${bun_bin}" --config="$PWD/bunfig.toml" --no-env-file run "$PWD/dist/lasso.js" "\$@"
+    WRAPPER
+    chmod 0755 bin/lasso
 
 alias install := build
 
 fmt:
-    gofmt -w cmd internal
+    oxfmt src tests
 
 format-check:
-    test -z "$(gofmt -l cmd internal)"
+    oxfmt --check src tests
 
 lint:
-    go vet ./...
+    oxlint
     bash scripts/check-skills.sh
 
+typecheck:
+    tsgo --noEmit
+
 test:
-    go test ./...
+    bun test tests
 
 docs-index-check:
     bash scripts/check-docs-index.sh
 
-verify: format-check lint test docs-index-check
+verify: format-check lint typecheck test docs-index-check
     @echo "verify ok"
 
 doctor:
-    command -v go
+    command -v bun
+    command -v tsgo
+    command -v oxlint
+    command -v oxfmt
     command -v git
     test -x bin/lasso || just build
-    ./bin/lasso version
+    ./bin/lasso version --format=json

@@ -92,29 +92,63 @@ def lasso_root() -> pathlib.Path:
             return pathlib.Path(value).resolve()
     cwd = pathlib.Path.cwd().resolve()
     for directory in (cwd, *cwd.parents):
-        if (directory / "project-defs" / "registry.toml").is_file():
+        if (
+            (directory / "project-defs" / "registry.toml").is_file()
+            or (directory / "lasso.config.ts").is_file()
+            or (directory / "project-defs" / "index.ts").is_file()
+        ):
             return directory
     # Last resort: empty path that never matches real checkouts.
     return pathlib.Path("/").resolve()
 
 
-@functools.cache
-def registered_primaries() -> frozenset[pathlib.Path]:
-    """Return resolved roots of the workspace and every registered external clone.
+def _host_protected_primaries() -> frozenset[pathlib.Path]:
+    """Return any host-configured physical primary paths from config.json."""
+    primaries: set[pathlib.Path] = set()
+    try:
+        cfg = json.loads(_config_path().read_text())
+        extra = cfg.get("paths", {}).get("protected_primaries", [])
+        if isinstance(extra, list):
+            for item in extra:
+                if isinstance(item, str) and item:
+                    primaries.add(pathlib.Path(item).resolve())
+    except (OSError, ValueError):
+        pass
+    return frozenset(primaries)
 
-    Resolving symlinks here also protects stable checkouts whose physical target
-    lives outside `<lasso_root>/projects/` (for example ZFS-aliased repos).
+
+@functools.cache
+def _registry_discovery() -> tuple[frozenset[pathlib.Path], str | None]:
+    """Discover workspace + external stable primaries across TOML and TS registries.
+
+    Always unions host-configured physical primaries so a shortened registry
+    cannot disable protection on enrolled ZFS primaries, and reports an error
+    string on mixed or unreadable registries so callers fail closed.
     """
     central = lasso_root()
-    primaries = {central}
+    primaries: set[pathlib.Path] = {central, *_host_protected_primaries()}
     defs_dir = central / "project-defs"
     projects_dir = central / "projects"
+    if not defs_dir.exists():
+        return frozenset(primaries), None
     try:
         entries = list(defs_dir.iterdir())
-    except OSError:
-        return frozenset(primaries)
+    except OSError as exc:
+        return frozenset(primaries), f"cannot inspect {defs_dir}: {exc}"
+
+    saw_toml = (defs_dir / "registry.toml").is_file() or (central / "lasso.toml").is_file()
+    saw_ts = (defs_dir / "index.ts").is_file() or (central / "lasso.config.ts").is_file()
+
     for entry in entries:
-        if not entry.is_dir() or not (entry / "project.toml").is_file():
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        has_toml = (entry / "project.toml").is_file()
+        has_ts = (entry / "project.ts").is_file()
+        if has_toml:
+            saw_toml = True
+        if has_ts:
+            saw_ts = True
+        if not (has_toml or has_ts):
             continue
         checkout = projects_dir / entry.name
         try:
@@ -122,7 +156,20 @@ def registered_primaries() -> frozenset[pathlib.Path]:
                 primaries.add(checkout.resolve())
         except OSError:
             continue
-    return frozenset(primaries)
+
+    if saw_toml and saw_ts:
+        return (
+            frozenset(primaries),
+            f"mixed legacy TOML and TypeScript project definitions under {defs_dir}",
+        )
+    return frozenset(primaries), None
+
+
+@functools.cache
+def registered_primaries() -> frozenset[pathlib.Path]:
+    """Return resolved roots of the workspace and every registered external clone."""
+    primaries, _ = _registry_discovery()
+    return primaries
 
 
 def protected_primary(cwd: pathlib.Path) -> pathlib.Path | None:
@@ -313,6 +360,12 @@ def inspect_payload(payload: object) -> str | None:
     if tool == "Bash" and (not isinstance(command, str) or shell_read_only(command)):
         return None
 
+    _, discovery_error = _registry_discovery()
+    if discovery_error is not None:
+        return (
+            f"Refusing mutation while Lasso registry discovery is incomplete ({discovery_error}). "
+            "Repair the workspace registry before editing."
+        )
     stable = protected_primary(cwd)
     if tool in {"Edit", "Write", "NotebookEdit"}:
         file_path = (

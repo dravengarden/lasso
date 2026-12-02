@@ -19,6 +19,7 @@ worktree hygiene CLI for multi-agent hosts.
 
 ## Contracts
 
+- [`ai-ts-dsl-spec.md`](ai-ts-dsl-spec.md) — AI-friendly TypeScript DSL specification (`lasso/dsl`)
 - [`contracts/requirements.md`](contracts/requirements.md)
 - [`contracts/agent-runtimes.md`](contracts/agent-runtimes.md)
 

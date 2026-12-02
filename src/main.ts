@@ -1,0 +1,1543 @@
+// Lasso v1 (TypeScript / Bun 1.4.5) — multi-repo Git workspace, Git-guard,
+// state-free worktree hygiene, and inert TS contract CLI.
+
+import { existsSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import process from "node:process";
+import {
+  createDiagnostic,
+  didYouMean,
+  hasDiagnosticErrors,
+  lintContractJsdoc,
+  WORK_ITEM_RECIPES,
+  type Diagnostic,
+  type WorkItemRecipe,
+} from "./dsl/index.ts";
+import { parseFlags, type FlagSpec } from "./cli/parser.ts";
+import { parseOutputFormat, printDiagnostics, printJson, printTable } from "./cli/output.ts";
+import { gitOut } from "./core/git.ts";
+import { inspectGuards, installGuards, removeGuards, type GuardStatus } from "./core/guard.ts";
+import {
+  addProject,
+  checkProjectIndexParity,
+  isNormalCheckout,
+  removeProject,
+  resolveProjectCheckoutPath,
+  setupProjects,
+  syncProjectIndex,
+  updateOneProject,
+} from "./core/projects.ts";
+import {
+  LEGACY_ROOT_ENV,
+  loadWorkspace,
+  PROJECTS_DIR,
+  resolveWorkspaceDefaultBranch,
+  resolveWorkspaceMainRoot,
+  resolveWorkspaceName,
+  ROOT_ENV,
+  type LoadedWorkspace,
+} from "./core/root.ts";
+import {
+  activeWorkItemDir,
+  createWorkItem,
+  listActiveWorkItems,
+  loadWorkItem,
+  removeWorkItem,
+  validateAllWorkItems,
+  workItemToWireJson,
+} from "./core/work-items.ts";
+import {
+  createWorktree,
+  LEGACY_SESSION_ROOT_ENV,
+  LEGACY_WORKTREE_ROOT_ENV,
+  listWorktrees,
+  parseDurationMs,
+  planGC,
+  removeWorktree,
+  resolveSessionRoots,
+  resolveWorktreeRoot,
+  runGC,
+  SESSION_ROOT_ENV,
+  WORKTREE_ROOT_ENV,
+  type WorktreeRepo,
+} from "./core/worktree.ts";
+import { renderLegacyWorkItemYaml } from "./legacy/yaml.ts";
+
+// Injected via `bun build --define` in Nix packages; defaults identify local dev runs.
+declare const LASSO_BUILD_VERSION: string | undefined;
+declare const LASSO_BUILD_REVISION: string | undefined;
+
+const VERSION = typeof LASSO_BUILD_VERSION === "string" ? LASSO_BUILD_VERSION : "1.0.0-dev";
+const BUILD_REVISION = typeof LASSO_BUILD_REVISION === "string" ? LASSO_BUILD_REVISION : "unknown";
+const API_VERSION = 2;
+const FEATURES = [
+  "bun-ts",
+  "ts-contracts",
+  "legacy-toml-yaml",
+  "dsl-v1",
+  "validate",
+  "doctor",
+  "worktree-print-path",
+] as const;
+
+const ROOT_COMMANDS = [
+  "version",
+  "doctor",
+  "validate",
+  "setup",
+  "guard",
+  "project",
+  "worktree",
+  "work-item",
+] as const;
+
+function printRootHelp(): void {
+  process.stdout.write(`lasso ${VERSION} — multi-repo Git workspace & worktree hygiene CLI (Bun/TS)
+
+Usage:
+  lasso [--root <path>] <command> [subcommand] [flags]
+
+Commands:
+  version       Print CLI, API, runtime, and source revision versions
+  doctor        Diagnose workspace root, env precedence, format, and toolchain
+  validate      Validate workspace contracts & read-only index parity (zero writes)
+  setup         Bootstrap stable clones for external projects + install Git guards
+  guard         Install, inspect, or remove runtime-agnostic POSIX Git safety hooks
+  project       Manage registered projects (list, path, add, update, rm, sync-index)
+  worktree      Manage canonical task worktrees (create, list, remove, gc)
+  work-item     Manage minimal durable work items (list, new, show, path, validate, rm)
+
+Global flags:
+  --root <dir>  Workspace root (overrides LASSO_ROOT / COLUMBUS_ROOT and cwd discovery)
+  -h, --help    Show help
+`);
+}
+
+function extractGlobalRoot(argv: readonly string[]): {
+  readonly root?: string;
+  readonly rest: readonly string[];
+} {
+  const rest: string[] = [];
+  let root: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? "";
+    if (arg === "--root" && i + 1 < argv.length) {
+      root = argv[i + 1];
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--root=")) {
+      root = arg.slice("--root=".length);
+      continue;
+    }
+    rest.push(arg);
+  }
+  return root !== undefined ? { root, rest } : { rest };
+}
+
+function requireValidWorkspace(explicitRoot?: string): LoadedWorkspace {
+  const loaded = loadWorkspace(explicitRoot);
+  if (loaded.diagnostics.length > 0) {
+    printDiagnostics(loaded.diagnostics, "table");
+    process.exit(1);
+  }
+  return loaded;
+}
+
+function filterProjectNames(all: readonly string[], only: readonly string[]): readonly string[] {
+  if (only.length === 0) return all;
+  const known = new Set(all);
+  const want = new Set<string>();
+  for (const name of only) {
+    if (!known.has(name)) {
+      const suggestion = didYouMean(name, all);
+      throw new Error(
+        `unknown project in --only: ${JSON.stringify(name)}${suggestion !== undefined ? ` (did you mean ${JSON.stringify(suggestion)}?)` : ""}`,
+      );
+    }
+    want.add(name);
+  }
+  return all.filter((n) => want.has(n));
+}
+
+async function resolveStableDir(
+  loaded: LoadedWorkspace,
+  mainRoot: string,
+  name: string,
+): Promise<string> {
+  const local = join(loaded.root, PROJECTS_DIR, name);
+  if (isNormalCheckout(local)) return local;
+  const main = join(mainRoot, PROJECTS_DIR, name);
+  if (isNormalCheckout(main)) return main;
+  return local;
+}
+
+async function resolveWorktreeRepo(
+  loaded: LoadedWorkspace,
+  projectName: string,
+): Promise<WorktreeRepo> {
+  const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+  const wsName = resolveWorkspaceName(loaded, mainRoot);
+  if (projectName === wsName) {
+    return {
+      project: wsName,
+      repo: loaded.root,
+      stable: mainRoot,
+      defaultBranch: await resolveWorkspaceDefaultBranch(loaded.root),
+    };
+  }
+  const p = loaded.projects[projectName];
+  if (p === undefined) {
+    const allValid = [wsName, ...loaded.projectNames];
+    const suggestion = didYouMean(projectName, allValid);
+    throw new Error(
+      `unknown project ${JSON.stringify(projectName)}${suggestion !== undefined ? ` (did you mean ${JSON.stringify(suggestion)}?)` : ""}`,
+    );
+  }
+  if (p.kind === "external") {
+    const stable = await resolveStableDir(loaded, mainRoot, projectName);
+    if (!isNormalCheckout(stable)) {
+      throw new Error(
+        `${projectName} has no stable checkout; run \`lasso setup --only=${projectName}\``,
+      );
+    }
+    return { project: projectName, repo: stable, stable, defaultBranch: p.defaultBranch };
+  }
+  return {
+    project: projectName,
+    repo: loaded.root,
+    stable: "",
+    defaultBranch: await resolveWorkspaceDefaultBranch(loaded.root),
+  };
+}
+
+async function allWorktreeRepos(loaded: LoadedWorkspace): Promise<readonly WorktreeRepo[]> {
+  const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+  const wsName = resolveWorkspaceName(loaded, mainRoot);
+  const repos: WorktreeRepo[] = [
+    {
+      project: wsName,
+      repo: loaded.root,
+      stable: mainRoot,
+      defaultBranch: await resolveWorkspaceDefaultBranch(loaded.root),
+    },
+  ];
+  for (const name of loaded.projectNames) {
+    const p = loaded.projects[name];
+    if (p === undefined || p.kind !== "external") continue;
+    const stable = await resolveStableDir(loaded, mainRoot, name);
+    if (!isNormalCheckout(stable)) continue;
+    repos.push({
+      project: name,
+      repo: stable,
+      stable,
+      defaultBranch: p.defaultBranch,
+    });
+  }
+  return repos;
+}
+
+async function handleVersion(argv: readonly string[]): Promise<number> {
+  const specs: readonly FlagSpec[] = [
+    { name: "format", type: "string", default: "table", description: "table|json|yaml" },
+  ];
+  const parsed = parseFlags(argv, specs, "lasso version");
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  if (parsed.parsed.helpRequested) {
+    process.stdout.write("Usage: lasso version [--format=table|json]\n");
+    return 0;
+  }
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const info = {
+    version: VERSION,
+    api_version: API_VERSION,
+    build_revision: BUILD_REVISION,
+    runtime: `bun ${Bun.version}`,
+    features: [...FEATURES],
+  };
+  if (format === "json") {
+    printJson(info);
+  } else {
+    process.stdout.write(
+      `lasso ${info.version} (API ${info.api_version}, revision ${info.build_revision}, ${info.runtime})\n`,
+    );
+  }
+  return 0;
+}
+
+async function handleDoctor(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const specs: readonly FlagSpec[] = [
+    { name: "format", type: "string", default: "table", description: "table|json" },
+  ];
+  const parsed = parseFlags(argv, specs, "lasso doctor");
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  if (parsed.parsed.helpRequested) {
+    process.stdout.write("Usage: lasso doctor [--format=table|json]\n");
+    return 0;
+  }
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const loaded = loadWorkspace(explicitRoot);
+  const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+  const tsgoProbe = Bun.spawn(["sh", "-c", "command -v tsgo >/dev/null 2>&1"], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  const tsgoAvailable = (await tsgoProbe.exited) === 0;
+
+  const report = {
+    version: VERSION,
+    api_version: API_VERSION,
+    build_revision: BUILD_REVISION,
+    runtime: `bun ${Bun.version}`,
+    workspace_root: loaded.root,
+    workspace_root_source: loaded.rootSource,
+    workspace_main_root: mainRoot,
+    workspace_format: loaded.format,
+    workspace_name: loaded.workspace.name,
+    registered_projects: loaded.projectNames.length,
+    worktree_root: resolveWorktreeRoot(),
+    session_roots: [...resolveSessionRoots()],
+    env: {
+      [ROOT_ENV]: process.env[ROOT_ENV] ?? "",
+      [LEGACY_ROOT_ENV]: process.env[LEGACY_ROOT_ENV] ?? "",
+      [WORKTREE_ROOT_ENV]: process.env[WORKTREE_ROOT_ENV] ?? "",
+      [LEGACY_WORKTREE_ROOT_ENV]: process.env[LEGACY_WORKTREE_ROOT_ENV] ?? "",
+      [SESSION_ROOT_ENV]: process.env[SESSION_ROOT_ENV] ?? "",
+      [LEGACY_SESSION_ROOT_ENV]: process.env[LEGACY_SESSION_ROOT_ENV] ?? "",
+    },
+    capabilities: {
+      inert_validate: true,
+      tsgo_typecheck: tsgoAvailable ? "available" : "unavailable (runtime-only host)",
+    },
+    diagnostics_count: loaded.diagnostics.length,
+  };
+
+  if (format === "json") {
+    printJson(report);
+  } else {
+    printTable(
+      "Lasso doctor",
+      ["check", "value"],
+      [
+        ["version", `${report.version} (API ${report.api_version}, rev ${report.build_revision})`],
+        ["runtime", report.runtime],
+        ["workspace_root", `${report.workspace_root} (via ${report.workspace_root_source})`],
+        ["workspace_main_root", report.workspace_main_root],
+        ["format", report.workspace_format],
+        ["projects", String(report.registered_projects)],
+        ["worktree_root", report.worktree_root],
+        ["session_roots", report.session_roots.join(", ") || "(none)"],
+        ["tsgo", report.capabilities.tsgo_typecheck],
+        ["diagnostics", String(report.diagnostics_count)],
+      ],
+    );
+    if (loaded.diagnostics.length > 0) {
+      printDiagnostics(loaded.diagnostics, "table");
+    }
+  }
+  return loaded.diagnostics.length > 0 ? 1 : 0;
+}
+
+async function handleValidate(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const specs: readonly FlagSpec[] = [
+    { name: "format", type: "string", default: "table", description: "table|json" },
+    {
+      name: "typecheck",
+      type: "boolean",
+      default: false,
+      description: "also run tsgo --noEmit when available",
+    },
+  ];
+  const parsed = parseFlags(argv, specs, "lasso validate");
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  if (parsed.parsed.helpRequested) {
+    process.stdout.write("Usage: lasso validate [--format=table|json] [--typecheck]\n");
+    return 0;
+  }
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const loaded = loadWorkspace(explicitRoot);
+  const diagnostics: Diagnostic[] = [...loaded.diagnostics];
+
+  if (loaded.diagnostics.length === 0) {
+    diagnostics.push(...checkProjectIndexParity(loaded));
+    diagnostics.push(...validateAllWorkItems(loaded));
+  } else {
+    diagnostics.push(
+      createDiagnostic({
+        code: "SKIPPED_DEPENDENT_CHECK",
+        file: ".",
+        message:
+          "Skipped dependent index parity and work-item reference checks due to workspace parse errors.",
+        fix: "Fix the reported workspace/project manifest errors above and re-run `lasso validate`.",
+      }),
+    );
+  }
+
+  if (parsed.parsed.booleans.typecheck && loaded.format === "ts") {
+    const tsgo = Bun.spawn(["tsgo", "--noEmit"], {
+      cwd: loaded.root,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const code = await tsgo.exited;
+    if (code !== 0) {
+      diagnostics.push(
+        createDiagnostic({
+          code: "TSGO_TYPECHECK_FAILED",
+          file: "tsconfig.json",
+          message: "`tsgo --noEmit` reported TypeScript type errors.",
+          fix: "Run `tsgo --noEmit` in the workspace root and resolve the reported type errors.",
+        }),
+      );
+    }
+  }
+
+  // Keep lintContractJsdoc imported & reachable for DSL schema checks.
+  void lintContractJsdoc;
+
+  if (hasDiagnosticErrors(diagnostics)) {
+    printDiagnostics(diagnostics, format);
+    return 1;
+  }
+  if (format === "json") {
+    printJson({
+      ok: true,
+      format: loaded.format,
+      projects: loaded.projectNames.length,
+      diagnostics: [],
+    });
+  } else {
+    process.stdout.write(
+      `ok (${loaded.format} workspace, ${loaded.projectNames.length} projects)\n`,
+    );
+  }
+  return 0;
+}
+
+async function handleSetup(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const specs: readonly FlagSpec[] = [
+    { name: "only", type: "string-list", description: "comma-separated subset of projects" },
+    {
+      name: "no-guards",
+      type: "boolean",
+      default: false,
+      description: "skip installing Git safety guards",
+    },
+  ];
+  const parsed = parseFlags(argv, specs, "lasso setup");
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  if (parsed.parsed.helpRequested) {
+    process.stdout.write("Usage: lasso setup [--only=a,b] [--no-guards]\n");
+    return 0;
+  }
+  const loaded = requireValidWorkspace(explicitRoot);
+  const names = filterProjectNames(loaded.projectNames, parsed.parsed.lists.only ?? []);
+  const { results, failures } = await setupProjects(
+    loaded,
+    names,
+    !parsed.parsed.booleans["no-guards"],
+  );
+
+  printTable(
+    "Setup summary",
+    ["project", "state", "detail"],
+    results.map((r) => [r.name, r.state, r.detail]),
+  );
+  return failures > 0 ? 1 : 0;
+}
+
+async function handleGuard(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const sub = argv[0];
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(`Usage: lasso guard <install|status|remove> [flags]
+
+Subcommands:
+  install   Install or update Lasso Git guards in stable checkouts
+  status    Inspect Lasso Git guard status across stable checkouts
+  remove    Remove only Lasso-managed Git guards (requires --yes)
+`);
+    return 0;
+  }
+  const validSubs = ["install", "status", "remove"] as const;
+  if (!validSubs.includes(sub as "install" | "status" | "remove")) {
+    const suggestion = didYouMean(sub, validSubs);
+    printDiagnostics(
+      [
+        createDiagnostic({
+          code: "UNKNOWN_SUBCOMMAND",
+          file: "<argv>",
+          field: "argv[0]",
+          message: "Unknown `lasso guard` subcommand.",
+          got: sub,
+          expected: validSubs.join(" | "),
+          ...(suggestion !== undefined ? { didYouMean: suggestion } : {}),
+          fix:
+            suggestion !== undefined
+              ? `Did you mean \`lasso guard ${suggestion}\`?`
+              : "Run `lasso guard --help`.",
+        }),
+      ],
+      "table",
+    );
+    return 2;
+  }
+
+  const specs: readonly FlagSpec[] = [
+    { name: "only", type: "string-list", description: "comma-separated subset of projects" },
+    {
+      name: "include-workspace",
+      type: "boolean",
+      default: true,
+      description: "also manage guards on workspace root",
+    },
+    { name: "format", type: "string", default: "table", description: "table|json" },
+    { name: "yes", type: "boolean", default: false, description: "confirm removal" },
+  ];
+  const parsed = parseFlags(argv.slice(1), specs, `lasso guard ${sub}`);
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  if (parsed.parsed.helpRequested) {
+    process.stdout.write(
+      `Usage: lasso guard ${sub} [--only=a,b] [--include-workspace=true|false] [--format=table|json]${sub === "remove" ? " --yes" : ""}\n`,
+    );
+    return 0;
+  }
+  if (sub === "remove" && !parsed.parsed.booleans.yes) {
+    process.stderr.write("error: refusing to remove Git guards without --yes\n");
+    return 1;
+  }
+
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const loaded = requireValidWorkspace(explicitRoot);
+  const only = parsed.parsed.lists.only ?? [];
+  const names = filterProjectNames(loaded.projectNames, only);
+  const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+  const wsName = resolveWorkspaceName(loaded, mainRoot);
+
+  interface Target {
+    readonly name: string;
+    readonly repo: string;
+    readonly defaultBranch: string;
+  }
+  const targets: Target[] = [];
+  if (parsed.parsed.booleans["include-workspace"] && only.length === 0) {
+    if (existsSync(join(mainRoot, ".git"))) {
+      targets.push({ name: wsName, repo: mainRoot, defaultBranch: "" });
+    }
+  }
+  for (const name of names) {
+    const p = loaded.projects[name];
+    if (p === undefined || p.kind !== "external") continue;
+    const dir = await resolveStableDir(loaded, mainRoot, name);
+    if (!existsSync(join(dir, ".git"))) continue;
+    targets.push({ name, repo: dir, defaultBranch: p.defaultBranch });
+  }
+
+  const rows: (GuardStatus & { readonly name: string })[] = [];
+  let failures = 0;
+  for (const t of targets) {
+    const st =
+      sub === "install"
+        ? await installGuards(t.repo, t.defaultBranch)
+        : sub === "status"
+          ? await inspectGuards(t.repo, t.defaultBranch)
+          : await removeGuards(t.repo);
+    if (st.state === "error") failures++;
+    rows.push({ name: t.name, ...st });
+  }
+
+  if (format === "json") {
+    printJson(rows);
+  } else {
+    printTable(
+      `Git guards (${sub})`,
+      ["project", "branch", "state", "detail"],
+      rows.map((r) => [r.name, r.default_branch, r.state, r.detail ?? ""]),
+    );
+  }
+  return failures > 0 ? 1 : 0;
+}
+
+async function handleProject(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const sub = argv[0];
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(`Usage: lasso project <list|path|add|update|rm|sync-index> [flags]
+`);
+    return 0;
+  }
+  const validSubs = ["list", "path", "add", "update", "rm", "sync-index"] as const;
+  if (!validSubs.includes(sub as (typeof validSubs)[number])) {
+    const suggestion = didYouMean(sub, validSubs);
+    printDiagnostics(
+      [
+        createDiagnostic({
+          code: "UNKNOWN_SUBCOMMAND",
+          file: "<argv>",
+          field: "argv[0]",
+          message: "Unknown `lasso project` subcommand.",
+          got: sub,
+          expected: validSubs.join(" | "),
+          ...(suggestion !== undefined ? { didYouMean: suggestion } : {}),
+          fix:
+            suggestion !== undefined
+              ? `Did you mean \`lasso project ${suggestion}\`?`
+              : "Run `lasso project --help`.",
+        }),
+      ],
+      "table",
+    );
+    return 2;
+  }
+
+  const rest = argv.slice(1);
+  if (sub === "list") {
+    const parsed = parseFlags(
+      rest,
+      [{ name: "format", type: "string", default: "table", description: "table|json" }],
+      "lasso project list",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const format = parseOutputFormat(parsed.parsed.strings.format);
+    const loaded = requireValidWorkspace(explicitRoot);
+    const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+    const entries = loaded.projectNames.map((name) => {
+      const p = loaded.projects[name];
+      const localPresent = existsSync(join(loaded.root, PROJECTS_DIR, name));
+      const mainPresent = existsSync(join(mainRoot, PROJECTS_DIR, name));
+      return {
+        name,
+        kind: p?.kind ?? "",
+        default_branch: p?.kind === "external" ? p.defaultBranch : "",
+        present: localPresent || (p?.kind === "external" && mainPresent),
+      };
+    });
+    if (format === "json") {
+      printJson(entries);
+    } else {
+      printTable(
+        "Projects",
+        ["name", "kind", "default branch", "present"],
+        entries.map((e) => [e.name, e.kind, e.default_branch, e.present ? "✓" : "·"]),
+      );
+    }
+    return 0;
+  }
+
+  if (sub === "path") {
+    const parsed = parseFlags(rest, [], "lasso project path");
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    if (parsed.parsed.positionals.length !== 1) {
+      process.stderr.write("error: `lasso project path <name>` requires exactly 1 project name\n");
+      return 2;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const p = await resolveProjectCheckoutPath(loaded, parsed.parsed.positionals[0] ?? "");
+    process.stdout.write(`${p}\n`);
+    return 0;
+  }
+
+  if (sub === "add") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "project", type: "string", description: "project name (required)" },
+        { name: "kind", type: "string", default: "external", description: "external|subdir" },
+        { name: "repo-url", type: "string", description: "Git repository URL" },
+        { name: "default-branch", type: "string", description: "default branch override" },
+      ],
+      "lasso project add",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const name = parsed.parsed.strings.project ?? "";
+    if (name.length === 0) {
+      process.stderr.write("error: --project is required\n");
+      return 2;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const kind = parsed.parsed.strings.kind === "subdir" ? "subdir" : "external";
+    const res = await addProject(loaded.root, {
+      name,
+      kind,
+      ...(parsed.parsed.strings["repo-url"] !== undefined
+        ? { repo: parsed.parsed.strings["repo-url"] }
+        : {}),
+      ...(parsed.parsed.strings["default-branch"] !== undefined
+        ? { defaultBranch: parsed.parsed.strings["default-branch"] }
+        : {}),
+    });
+    process.stderr.write(`project ${JSON.stringify(name)} added (${res.defPath})\n`);
+    return 0;
+  }
+
+  if (sub === "rm") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "project", type: "string", description: "project name (required)" },
+        { name: "force", type: "boolean", default: false, description: "ignore active work items" },
+        { name: "yes", type: "boolean", default: false, description: "confirm permanent removal" },
+      ],
+      "lasso project rm",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const name = parsed.parsed.strings.project ?? "";
+    if (name.length === 0) {
+      process.stderr.write("error: --project is required\n");
+      return 2;
+    }
+    if (!parsed.parsed.booleans.yes) {
+      process.stderr.write("error: permanent project removal requires --yes\n");
+      return 1;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const res = await removeProject(loaded.root, name, {
+      force: parsed.parsed.booleans.force === true,
+    });
+    process.stderr.write(`project ${JSON.stringify(name)} removed\n`);
+    if (res.activeWorkItems.length > 0) {
+      process.stderr.write(
+        `warning: ${res.activeWorkItems.length} work item(s) still reference ${name}: ${res.activeWorkItems.join(", ")}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (sub === "sync-index") {
+    const loaded = requireValidWorkspace(explicitRoot);
+    const res = await syncProjectIndex(loaded.root);
+    if (res.diagnostics.length > 0) {
+      printDiagnostics(res.diagnostics, "table");
+      return 1;
+    }
+    process.stderr.write(
+      res.written.length > 0
+        ? `updated ${res.written.join(", ")}\n`
+        : "project-defs/index.ts already up to date\n",
+    );
+    return 0;
+  }
+
+  // sub === "update"
+  const parsed = parseFlags(
+    rest,
+    [
+      { name: "project", type: "string", description: "single project to update" },
+      {
+        name: "all-projects",
+        type: "boolean",
+        default: false,
+        description: "update every registered project",
+      },
+      {
+        name: "no-fetch",
+        type: "boolean",
+        default: false,
+        description: "use cached remote-tracking refs only",
+      },
+      {
+        name: "pull-ff-only",
+        type: "boolean",
+        default: true,
+        description: "fast-forward clean expected branch",
+      },
+      {
+        name: "check",
+        type: "boolean",
+        default: false,
+        description: "report status without modifying checkouts",
+      },
+      { name: "format", type: "string", default: "table", description: "table|json" },
+    ],
+    "lasso project update",
+  );
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  const projArg = parsed.parsed.strings.project ?? "";
+  const allArg = parsed.parsed.booleans["all-projects"] === true;
+  if (projArg.length > 0 && allArg) {
+    process.stderr.write("error: --project and --all-projects are mutually exclusive\n");
+    return 2;
+  }
+  if (projArg.length === 0 && !allArg) {
+    process.stderr.write("error: pass --project=<name> or --all-projects\n");
+    return 2;
+  }
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const loaded = requireValidWorkspace(explicitRoot);
+  const names = allArg ? loaded.projectNames : [projArg];
+  const results = [];
+  let failures = 0;
+  for (const name of names) {
+    const res = await updateOneProject(loaded, name, {
+      fetch: !parsed.parsed.booleans["no-fetch"],
+      pullFFOnly: parsed.parsed.booleans["pull-ff-only"] !== false,
+      checkOnly: parsed.parsed.booleans.check === true,
+    });
+    if (
+      res.state === "fetch-failed" ||
+      res.state === "status-failed" ||
+      res.pulled_fast_forward === false
+    ) {
+      failures++;
+    }
+    results.push(res);
+  }
+
+  if (format === "json") {
+    printJson(results);
+  } else {
+    printTable(
+      "Project update",
+      ["project", "branch", "dirty", "state", "detail"],
+      results.map((r) => [
+        r.name,
+        r.branch || "(detached)",
+        r.dirty ? "yes" : "no",
+        r.state,
+        r.pulled_fast_forward === true
+          ? "fast-forwarded"
+          : (r.pull_blocked_reason ?? r.error ?? ""),
+      ]),
+    );
+  }
+  return failures > 0 ? 1 : 0;
+}
+
+async function handleWorktree(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const sub = argv[0];
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(`Usage: lasso worktree <create|list|remove|gc> [flags]
+`);
+    return 0;
+  }
+  const validSubs = ["create", "list", "remove", "gc"] as const;
+  if (!validSubs.includes(sub as (typeof validSubs)[number])) {
+    const suggestion = didYouMean(sub, validSubs);
+    printDiagnostics(
+      [
+        createDiagnostic({
+          code: "UNKNOWN_SUBCOMMAND",
+          file: "<argv>",
+          field: "argv[0]",
+          message: "Unknown `lasso worktree` subcommand.",
+          got: sub,
+          expected: validSubs.join(" | "),
+          ...(suggestion !== undefined ? { didYouMean: suggestion } : {}),
+          fix:
+            suggestion !== undefined
+              ? `Did you mean \`lasso worktree ${suggestion}\`?`
+              : "Run `lasso worktree --help`.",
+        }),
+      ],
+      "table",
+    );
+    return 2;
+  }
+
+  const rest = argv.slice(1);
+  if (sub === "create") {
+    const parsed = parseFlags(
+      rest,
+      [
+        {
+          name: "project",
+          type: "string",
+          description: "registered project owning the worktree (required)",
+        },
+        {
+          name: "branch",
+          type: "string",
+          description: "local branch to create (default: codex/<name>)",
+        },
+        {
+          name: "from",
+          type: "string",
+          description: "source ref (default: origin/<default-branch>)",
+        },
+        {
+          name: "no-fetch",
+          type: "boolean",
+          default: false,
+          description: "skip git fetch before creating",
+        },
+        {
+          name: "print-path",
+          type: "boolean",
+          default: false,
+          description: "print ONLY the created path to stdout",
+        },
+        { name: "format", type: "string", default: "table", description: "table|json" },
+      ],
+      "lasso worktree create",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+    const wsName = resolveWorkspaceName(loaded, mainRoot);
+    const allValidProjects = new Set([wsName, ...loaded.projectNames]);
+
+    // Targeted AI-friendly recovery when 2 positionals are passed (the #1 recorded AI mistake!)
+    if (parsed.parsed.positionals.length !== 1) {
+      const p0 = parsed.parsed.positionals[0] ?? "";
+      const p1 = parsed.parsed.positionals[1] ?? "";
+      const unambiguousSwap =
+        parsed.parsed.positionals.length === 2 &&
+        parsed.parsed.strings.project === undefined &&
+        allValidProjects.has(p0) &&
+        !allValidProjects.has(p1);
+      printDiagnostics(
+        [
+          createDiagnostic({
+            code: "INVALID_POSITIONAL_ARGS",
+            file: "<argv>",
+            field: "positionals",
+            message: `\`lasso worktree create\` accepts exactly 1 positional argument (<name>) and requires \`--project <project>\`.`,
+            got: `${parsed.parsed.positionals.length} positional arg(s)`,
+            expected: "lasso worktree create <name> --project <project>",
+            fix: unambiguousSwap
+              ? `Pass project via flag: \`lasso worktree create ${p1} --project ${p0}\`.`
+              : "Specify a single `<name>` positional argument and pass `--project <registered-project>`.",
+          }),
+        ],
+        "table",
+      );
+      return 2;
+    }
+
+    const name = parsed.parsed.positionals[0] ?? "";
+    const projectName = parsed.parsed.strings.project ?? "";
+    if (projectName.length === 0) {
+      printDiagnostics(
+        [
+          createDiagnostic({
+            code: "MISSING_REQUIRED_FLAG",
+            file: "<argv>",
+            field: "--project",
+            message: "`--project` is required for `lasso worktree create`.",
+            fix: `Pass \`--project <project>\`, e.g. \`lasso worktree create ${name} --project ${wsName}\`.`,
+          }),
+        ],
+        "table",
+      );
+      return 2;
+    }
+
+    const repo = await resolveWorktreeRepo(loaded, projectName);
+    const wtRoot = resolveWorktreeRoot();
+    const from =
+      parsed.parsed.strings.from !== undefined && parsed.parsed.strings.from.length > 0
+        ? parsed.parsed.strings.from
+        : repo.defaultBranch.length > 0
+          ? `origin/${repo.defaultBranch}`
+          : "";
+    if (from.length === 0) {
+      process.stderr.write(
+        `error: cannot determine default branch for ${repo.project}; pass --from or run \`git remote set-head origin --auto\`\n`,
+      );
+      return 1;
+    }
+
+    const created = await createWorktree(repo, wtRoot, name, {
+      ...(parsed.parsed.strings.branch !== undefined
+        ? { branch: parsed.parsed.strings.branch }
+        : {}),
+      from,
+      fetch: !parsed.parsed.booleans["no-fetch"],
+    });
+
+    if (parsed.parsed.booleans["print-path"]) {
+      process.stdout.write(`${created.path}\n`);
+    } else if (parseOutputFormat(parsed.parsed.strings.format) === "json") {
+      printJson({ project: repo.project, name, path: created.path, branch: created.branch });
+    } else {
+      process.stderr.write(
+        `worktree ${repo.project}/${name} created\n  path: ${created.path}\n  branch: ${created.branch}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (sub === "list") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "format", type: "string", default: "table", description: "table|json" },
+        { name: "project", type: "string", description: "filter by registered project" },
+      ],
+      "lasso worktree list",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const format = parseOutputFormat(parsed.parsed.strings.format);
+    const loaded = requireValidWorkspace(explicitRoot);
+    const wtRoot = resolveWorktreeRoot();
+    const projectFilter = parsed.parsed.strings.project;
+    const repos =
+      projectFilter !== undefined && projectFilter.length > 0
+        ? [await resolveWorktreeRepo(loaded, projectFilter)]
+        : await allWorktreeRepos(loaded);
+    const entries = await listWorktrees(wtRoot, repos, projectFilter);
+    if (format === "json") {
+      printJson(entries);
+    } else if (entries.length === 0) {
+      process.stdout.write("(no worktrees)\n");
+    } else {
+      printTable(
+        "Worktrees",
+        ["project", "name", "kind", "branch", "dirty", "merged", "age(d)"],
+        entries.map((e) => [
+          e.project,
+          e.name,
+          e.kind,
+          e.branch,
+          e.dirty ? "✓" : "·",
+          e.merged ? "✓" : "·",
+          String(e.age_days),
+        ]),
+      );
+    }
+    return 0;
+  }
+
+  if (sub === "remove") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "project", type: "string", description: "owning registered project (required)" },
+        {
+          name: "force",
+          type: "boolean",
+          default: false,
+          description: "bypass dirty/unmerged safety checks",
+        },
+        {
+          name: "delete-branch",
+          type: "boolean",
+          default: false,
+          description: "also delete local branch",
+        },
+        { name: "yes", type: "boolean", default: false, description: "confirm removal" },
+      ],
+      "lasso worktree remove",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    if (parsed.parsed.positionals.length !== 1 || !parsed.parsed.strings.project) {
+      process.stderr.write(
+        "error: usage: lasso worktree remove <name> --project <project> --yes\n",
+      );
+      return 2;
+    }
+    if (!parsed.parsed.booleans.yes) {
+      process.stderr.write("error: worktree removal requires --yes\n");
+      return 1;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const wtRoot = resolveWorktreeRoot();
+    const project = parsed.parsed.strings.project;
+    const name = parsed.parsed.positionals[0] ?? "";
+    const repo = await resolveWorktreeRepo(loaded, project);
+    const entries = await listWorktrees(wtRoot, [repo], project);
+    const match = entries.find((e) => e.name === name && e.kind === "task");
+    if (match === undefined) {
+      process.stderr.write(`error: canonical task worktree ${project}/${name} not found\n`);
+      return 1;
+    }
+    await removeWorktree(match, {
+      force: parsed.parsed.booleans.force === true,
+      deleteBranch: parsed.parsed.booleans["delete-branch"] === true,
+    });
+    process.stderr.write(`removed ${match.project}/${match.name} (${match.path})\n`);
+    return 0;
+  }
+
+  // sub === "gc"
+  const parsed = parseFlags(
+    rest,
+    [
+      {
+        name: "min-age",
+        type: "string",
+        default: "168h",
+        description: "minimum idle age (e.g. 168h, 7d)",
+      },
+      {
+        name: "prune-regenerable",
+        type: "boolean",
+        default: false,
+        description: "allow regenerable caches & nix out-links",
+      },
+      {
+        name: "prune-ignored-path",
+        type: "string-list",
+        description: "exact repo-relative disposable ignored directory (repeatable)",
+      },
+      {
+        name: "prune-ignored-min-age",
+        type: "string",
+        default: "336h",
+        description: "minimum idle age for declared ignored dirs",
+      },
+      {
+        name: "delete-branch",
+        type: "boolean",
+        default: false,
+        description: "also delete merged local branch",
+      },
+      {
+        name: "yes",
+        type: "boolean",
+        default: false,
+        description: "apply removals (default: dry-run)",
+      },
+      { name: "format", type: "string", default: "table", description: "table|json" },
+    ],
+    "lasso worktree gc",
+  );
+  if (!parsed.ok) {
+    printDiagnostics(parsed.diagnostics, "table");
+    return 2;
+  }
+  const format = parseOutputFormat(parsed.parsed.strings.format);
+  const loaded = requireValidWorkspace(explicitRoot);
+  const wtRoot = resolveWorktreeRoot();
+  const repos = await allWorktreeRepos(loaded);
+  const gcOpts = {
+    minAgeMs: parseDurationMs(parsed.parsed.strings["min-age"] ?? "168h"),
+    deleteBranch: parsed.parsed.booleans["delete-branch"] === true,
+    pruneRegenerable: parsed.parsed.booleans["prune-regenerable"] === true,
+    pruneIgnored: parsed.parsed.lists["prune-ignored-path"] ?? [],
+    pruneIgnoredMinAgeMs: parseDurationMs(parsed.parsed.strings["prune-ignored-min-age"] ?? "336h"),
+  };
+
+  const actions = await planGC(wtRoot, repos, gcOpts);
+  if (!parsed.parsed.booleans.yes) {
+    if (format === "json") {
+      printJson(
+        actions.map((a) => ({
+          project: a.entry.project,
+          name: a.entry.name,
+          path: a.entry.path,
+          action: a.action,
+          reason: a.reason,
+        })),
+      );
+    } else {
+      const toRemove = actions.filter((a) => a.action === "remove");
+      const skipped = actions.filter((a) => a.action === "skip");
+      for (const a of toRemove) {
+        process.stdout.write(
+          `would remove ${a.entry.project}/${a.entry.name} (${a.entry.path}): ${a.reason}\n`,
+        );
+      }
+      process.stderr.write(`dry-run: ${toRemove.length} candidate(s), ${skipped.length} skipped\n`);
+    }
+    return 0;
+  }
+
+  const res = await runGC(actions, gcOpts);
+  if (format === "json") {
+    printJson({
+      removed: res.removed.map((a) => a.entry.path),
+      skipped: res.skipped.length,
+      failed: res.failed.map((f) => ({ path: f.action.entry.path, error: f.error })),
+    });
+  } else {
+    for (const a of res.removed) {
+      process.stderr.write(`removed ${a.entry.project}/${a.entry.name} (${a.entry.path})\n`);
+    }
+    for (const f of res.failed) {
+      process.stderr.write(`failed ${f.action.entry.project}/${f.action.entry.name}: ${f.error}\n`);
+    }
+    process.stderr.write(
+      `gc complete: ${res.removed.length} removed, ${res.skipped.length} skipped, ${res.failed.length} failed\n`,
+    );
+  }
+  return res.failed.length > 0 ? 1 : 0;
+}
+
+async function inferCurrentProject(loaded: LoadedWorkspace): Promise<string> {
+  const cwd = resolve(process.cwd());
+  const top = await gitOut(cwd, ["rev-parse", "--show-toplevel"]);
+  const target = top ?? cwd;
+  const mainRoot = await resolveWorkspaceMainRoot(loaded.root);
+  for (const name of loaded.projectNames) {
+    const pLocal = resolve(loaded.root, PROJECTS_DIR, name);
+    const pMain = resolve(mainRoot, PROJECTS_DIR, name);
+    if (
+      target === pLocal ||
+      target.startsWith(`${pLocal}/`) ||
+      target === pMain ||
+      target.startsWith(`${pMain}/`)
+    ) {
+      return name;
+    }
+  }
+  return "";
+}
+
+async function handleWorkItem(
+  explicitRoot: string | undefined,
+  argv: readonly string[],
+): Promise<number> {
+  const sub = argv[0];
+  if (sub === undefined || sub === "--help" || sub === "-h") {
+    process.stdout.write(`Usage: lasso work-item <list|new|show|path|validate|rm> [flags]
+`);
+    return 0;
+  }
+  const validSubs = ["list", "new", "show", "path", "validate", "rm"] as const;
+  if (!validSubs.includes(sub as (typeof validSubs)[number])) {
+    const suggestion = didYouMean(sub, validSubs);
+    printDiagnostics(
+      [
+        createDiagnostic({
+          code: "UNKNOWN_SUBCOMMAND",
+          file: "<argv>",
+          field: "argv[0]",
+          message: "Unknown `lasso work-item` subcommand.",
+          got: sub,
+          expected: validSubs.join(" | "),
+          ...(suggestion !== undefined ? { didYouMean: suggestion } : {}),
+          fix:
+            suggestion !== undefined
+              ? `Did you mean \`lasso work-item ${suggestion}\`?`
+              : "Run `lasso work-item --help`.",
+        }),
+      ],
+      "table",
+    );
+    return 2;
+  }
+
+  const rest = argv.slice(1);
+  if (sub === "list") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "format", type: "string", default: "table", description: "table|json" },
+        {
+          name: "current",
+          type: "boolean",
+          default: false,
+          description: "filter to current registered project",
+        },
+      ],
+      "lasso work-item list",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const format = parseOutputFormat(parsed.parsed.strings.format);
+    const loaded = requireValidWorkspace(explicitRoot);
+    const res = listActiveWorkItems(loaded.root, loaded.format, loaded.projectNames);
+    if (res.diagnostics.length > 0) {
+      printDiagnostics(res.diagnostics, format);
+      return 1;
+    }
+    let items = res.items;
+    if (parsed.parsed.booleans.current) {
+      const cur = await inferCurrentProject(loaded);
+      if (cur.length === 0) {
+        process.stderr.write(
+          "error: current directory is the Lasso workspace, not a registered project\n",
+        );
+        return 1;
+      }
+      items = items.filter((it) => it.projects !== undefined && it.projects.includes(cur));
+    }
+    const entries = items.map((it) => ({
+      id: it.id,
+      title: it.title,
+      ...(it.projects !== undefined ? { projects: [...it.projects] } : {}),
+      ...(it.recipe !== undefined ? { recipe: it.recipe } : {}),
+      blocked: it.blockedReason !== undefined && it.blockedReason.length > 0,
+    }));
+    if (format === "json") {
+      printJson(entries);
+    } else if (entries.length === 0) {
+      process.stdout.write("(no active work items)\n");
+    } else {
+      printTable(
+        "Active work items",
+        ["id", "recipe", "projects", "blocked"],
+        entries.map((e) => [
+          e.id,
+          e.recipe ?? "",
+          (e.projects ?? []).join(", "),
+          e.blocked ? "true" : "false",
+        ]),
+      );
+    }
+    return 0;
+  }
+
+  if (sub === "new") {
+    const parsed = parseFlags(
+      rest,
+      [
+        { name: "title", type: "string", description: "work item title (required)" },
+        {
+          name: "projects",
+          type: "string-list",
+          description: "comma-separated registered project IDs",
+        },
+        { name: "recipe", type: "string", description: WORK_ITEM_RECIPES.values.join("|") },
+        { name: "blocked-reason", type: "string", description: "concrete external blocker" },
+      ],
+      "lasso work-item new",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    if (parsed.parsed.positionals.length !== 1 || !parsed.parsed.strings.title) {
+      process.stderr.write(
+        "error: usage: lasso work-item new <id> --title=<title> [--projects=a,b] [--recipe=design]\n",
+      );
+      return 2;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const recipeRaw = parsed.parsed.strings.recipe;
+    const recipe: WorkItemRecipe | undefined =
+      recipeRaw !== undefined && WORK_ITEM_RECIPES.is(recipeRaw) ? recipeRaw : undefined;
+    if (recipeRaw !== undefined && recipe === undefined) {
+      process.stderr.write(
+        `error: invalid --recipe ${JSON.stringify(recipeRaw)} (${WORK_ITEM_RECIPES.expected})\n`,
+      );
+      return 2;
+    }
+    const created = createWorkItem(loaded, {
+      id: parsed.parsed.positionals[0] ?? "",
+      title: parsed.parsed.strings.title,
+      ...(parsed.parsed.lists.projects !== undefined && parsed.parsed.lists.projects.length > 0
+        ? { projects: parsed.parsed.lists.projects }
+        : {}),
+      ...(recipe !== undefined ? { recipe } : {}),
+      ...(parsed.parsed.strings["blocked-reason"] !== undefined
+        ? { blockedReason: parsed.parsed.strings["blocked-reason"] }
+        : {}),
+    });
+    if (!created.ok) {
+      printDiagnostics(created.diagnostics, "table");
+      return 1;
+    }
+    process.stdout.write(`${created.dir}\n`);
+    return 0;
+  }
+
+  if (sub === "show") {
+    const parsed = parseFlags(
+      rest,
+      [{ name: "format", type: "string", default: "yaml", description: "yaml|json" }],
+      "lasso work-item show",
+    );
+    if (!parsed.ok || parsed.parsed.positionals.length !== 1) {
+      process.stderr.write("error: usage: lasso work-item show <id> [--format=yaml|json]\n");
+      return 2;
+    }
+    const format = parseOutputFormat(parsed.parsed.strings.format);
+    const loaded = requireValidWorkspace(explicitRoot);
+    const res = loadWorkItem(loaded.root, loaded.format, parsed.parsed.positionals[0] ?? "");
+    if (!res.ok) {
+      printDiagnostics(res.diagnostics, format);
+      return 1;
+    }
+    if (format === "json") {
+      printJson(workItemToWireJson(res.item));
+    } else {
+      process.stdout.write(renderLegacyWorkItemYaml(res.item));
+    }
+    return 0;
+  }
+
+  if (sub === "path") {
+    const parsed = parseFlags(rest, [], "lasso work-item path");
+    if (!parsed.ok || parsed.parsed.positionals.length !== 1) {
+      process.stderr.write("error: usage: lasso work-item path <id>\n");
+      return 2;
+    }
+    const loaded = requireValidWorkspace(explicitRoot);
+    const id = parsed.parsed.positionals[0] ?? "";
+    const res = loadWorkItem(loaded.root, loaded.format, id);
+    if (!res.ok) {
+      printDiagnostics(res.diagnostics, "table");
+      return 1;
+    }
+    process.stdout.write(`${activeWorkItemDir(loaded.root, id)}\n`);
+    return 0;
+  }
+
+  if (sub === "validate") {
+    const parsed = parseFlags(
+      rest,
+      [{ name: "format", type: "string", default: "table", description: "table|json" }],
+      "lasso work-item validate",
+    );
+    if (!parsed.ok) {
+      printDiagnostics(parsed.diagnostics, "table");
+      return 2;
+    }
+    const format = parseOutputFormat(parsed.parsed.strings.format);
+    const loaded = requireValidWorkspace(explicitRoot);
+    const diagnostics = validateAllWorkItems(loaded);
+    if (hasDiagnosticErrors(diagnostics)) {
+      printDiagnostics(diagnostics, format);
+      return 1;
+    }
+    if (format === "json") {
+      printJson({ ok: true, diagnostics: [] });
+    } else {
+      process.stderr.write("clean\n");
+    }
+    return 0;
+  }
+
+  // sub === "rm"
+  const parsed = parseFlags(
+    rest,
+    [{ name: "yes", type: "boolean", default: false, description: "confirm permanent deletion" }],
+    "lasso work-item rm",
+  );
+  if (!parsed.ok || parsed.parsed.positionals.length !== 1) {
+    process.stderr.write("error: usage: lasso work-item rm <id> --yes\n");
+    return 2;
+  }
+  if (!parsed.parsed.booleans.yes) {
+    process.stderr.write("error: permanent removal requires --yes\n");
+    return 1;
+  }
+  const loaded = requireValidWorkspace(explicitRoot);
+  const removedPath = removeWorkItem(
+    loaded.root,
+    loaded.format,
+    parsed.parsed.positionals[0] ?? "",
+  );
+  const rel = relative(loaded.root, removedPath) || removedPath;
+  process.stderr.write(`removed ${rel}\n`);
+  return 0;
+}
+
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const { root, rest } = extractGlobalRoot(argv);
+  const cmd = rest[0];
+  if (cmd === undefined || cmd === "--help" || cmd === "-h") {
+    printRootHelp();
+    return 0;
+  }
+  if (cmd === "--version" || cmd === "-v") {
+    return handleVersion([]);
+  }
+
+  const subArgv = rest.slice(1);
+  switch (cmd) {
+    case "version":
+      return handleVersion(subArgv);
+    case "doctor":
+      return handleDoctor(root, subArgv);
+    case "validate":
+      return handleValidate(root, subArgv);
+    case "setup":
+      return handleSetup(root, subArgv);
+    case "guard":
+      return handleGuard(root, subArgv);
+    case "project":
+      return handleProject(root, subArgv);
+    case "worktree":
+      return handleWorktree(root, subArgv);
+    case "work-item":
+      return handleWorkItem(root, subArgv);
+    default: {
+      const suggestion = didYouMean(cmd, ROOT_COMMANDS);
+      printDiagnostics(
+        [
+          createDiagnostic({
+            code: "UNKNOWN_COMMAND",
+            file: "<argv>",
+            field: "argv[0]",
+            message: "Unknown `lasso` command.",
+            got: cmd,
+            expected: ROOT_COMMANDS.join(" | "),
+            ...(suggestion !== undefined ? { didYouMean: suggestion } : {}),
+            fix:
+              suggestion !== undefined
+                ? `Did you mean \`lasso ${suggestion}\`? Run \`lasso --help\` for all commands.`
+                : "Run `lasso --help` to list valid commands.",
+          }),
+        ],
+        "table",
+      );
+      return 2;
+    }
+  }
+}
+
+// Keep unused-import guard clean across future helper use.
+void dirname;
+
+if (import.meta.main) {
+  runCli(process.argv.slice(2))
+    .then((code) => {
+      process.exit(code);
+    })
+    .catch((err) => {
+      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    });
+}

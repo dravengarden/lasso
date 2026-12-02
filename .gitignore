@@ -9,3 +9,5 @@ website/.astro/
 __pycache__/
 *.py[cod]
 .venv/
+/result*
+.lasso.lock
