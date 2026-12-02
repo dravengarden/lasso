@@ -152,13 +152,13 @@ function readHostConfig(): JsonMap | null {
 }
 
 class WorktreeGuardContext {
-  private cachedRoot: string | undefined;
+  private cachedRoot: string | null | undefined;
   private cachedDiscovery:
     | { readonly primaries: ReadonlySet<string>; readonly error: string | null }
     | undefined;
   private readonly linkedCache = new Map<string, ReadonlySet<string>>();
 
-  lassoRoot(): string {
+  lassoRoot(): string | null {
     if (this.cachedRoot !== undefined) return this.cachedRoot;
     const cfg = readHostConfig();
     if (cfg !== null) {
@@ -193,8 +193,8 @@ class WorktreeGuardContext {
       if (parent === dir) break;
       dir = parent;
     }
-    this.cachedRoot = resolve("/");
-    return this.cachedRoot;
+    this.cachedRoot = null;
+    return null;
   }
 
   private hostProtectedPrimaries(): ReadonlySet<string> {
@@ -222,7 +222,12 @@ class WorktreeGuardContext {
     if (this.cachedDiscovery !== undefined) return this.cachedDiscovery;
 
     const central = this.lassoRoot();
-    const primaries = new Set<string>([central, ...this.hostProtectedPrimaries()]);
+    const primaries = new Set<string>(this.hostProtectedPrimaries());
+    if (central === null) {
+      this.cachedDiscovery = { primaries, error: null };
+      return this.cachedDiscovery;
+    }
+    primaries.add(central);
     const defsDir = join(central, "project-defs");
     const projectsDir = join(central, "projects");
 
@@ -364,14 +369,16 @@ class WorktreeGuardContext {
 
   private inLinkedWorktree(candidate: string): boolean {
     const central = this.lassoRoot();
-    for (const root of this.linkedWorktreesFor(central)) {
-      if (isSameOrInside(root, candidate)) {
-        if (isSameOrInside(join(root, ".git"), candidate)) return false;
-        return true;
+    if (central !== null) {
+      for (const root of this.linkedWorktreesFor(central)) {
+        if (isSameOrInside(root, candidate)) {
+          if (isSameOrInside(join(root, ".git"), candidate)) return false;
+          return true;
+        }
       }
     }
 
-    const projectsDir = join(central, "projects");
+    const projectsDir = central !== null ? join(central, "projects") : null;
     const externalPrimaries = Array.from(this.registeredPrimaries()).filter((p) => p !== central);
     const matchingPrimaries = externalPrimaries.filter((p) => isSameOrInside(p, candidate));
     if (matchingPrimaries.length > 0) {
@@ -386,7 +393,11 @@ class WorktreeGuardContext {
       return false;
     }
 
-    if (isSameOrInside(projectsDir, candidate) && candidate !== projectsDir) {
+    if (
+      projectsDir !== null &&
+      isSameOrInside(projectsDir, candidate) &&
+      candidate !== projectsDir
+    ) {
       let probe = isDirSafe(candidate) ? candidate : dirname(candidate);
       while (!existsSync(probe) && probe !== dirname(probe)) {
         probe = dirname(probe);

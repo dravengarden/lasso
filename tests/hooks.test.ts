@@ -1,3 +1,4 @@
+import process from "node:process";
 import { describe, expect, test } from "bun:test";
 import { inspectGitSource } from "../plugins/lasso-hooks/hooks/pre-tool-use-git.ts";
 import { evaluatePreToolUsePayload } from "../plugins/lasso-hooks/hooks/pre-tool-use.ts";
@@ -46,5 +47,45 @@ describe("Lasso PreToolUse TypeScript hooks", () => {
       toolInput: { command: "git status" },
     });
     expect(allowed).toBe(null);
+  });
+
+  test("does not treat / as a stable checkout when no workspace root or config exists", () => {
+    const env = process.env as Record<string, string | undefined>;
+    const prevLasso = env["LASSO_CONFIG"];
+    const prevColumbus = env["COLUMBUS_CONFIG"];
+    const prevRoot = env["LASSO_ROOT"];
+    const prevColumbusRoot = env["COLUMBUS_ROOT"];
+    const prevCwd = process.cwd();
+    try {
+      env["LASSO_CONFIG"] = "/nonexistent/lasso-config.json";
+      env["COLUMBUS_CONFIG"] = "/nonexistent/columbus-config.json";
+      delete env["LASSO_ROOT"];
+      delete env["COLUMBUS_ROOT"];
+      process.chdir("/tmp");
+
+      const safeWrite = evaluatePreToolUsePayload({
+        tool_name: "Bash",
+        cwd: "/tmp",
+        tool_input: { command: "touch /tmp/example.txt" },
+      });
+      expect(safeWrite).toBe(null);
+
+      const forcePush = evaluatePreToolUsePayload({
+        tool_name: "Bash",
+        cwd: "/tmp",
+        tool_input: { command: "git push --force origin main" },
+      });
+      expect(forcePush ?? "").toContain("Force-push");
+    } finally {
+      process.chdir(prevCwd);
+      if (prevLasso !== undefined) env["LASSO_CONFIG"] = prevLasso;
+      else delete env["LASSO_CONFIG"];
+      if (prevColumbus !== undefined) env["COLUMBUS_CONFIG"] = prevColumbus;
+      else delete env["COLUMBUS_CONFIG"];
+      if (prevRoot !== undefined) env["LASSO_ROOT"] = prevRoot;
+      else delete env["LASSO_ROOT"];
+      if (prevColumbusRoot !== undefined) env["COLUMBUS_ROOT"] = prevColumbusRoot;
+      else delete env["COLUMBUS_ROOT"];
+    }
   });
 });
