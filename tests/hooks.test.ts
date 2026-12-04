@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import { describe, expect, test } from "bun:test";
 import { inspectGitSource } from "../plugins/lasso-hooks/hooks/pre-tool-use-git.ts";
@@ -35,18 +38,30 @@ describe("Lasso PreToolUse TypeScript hooks", () => {
   });
 
   test("normalizes Grok/Claude/Codex tool envelopes in combined hook", () => {
-    const reason = evaluatePreToolUsePayload({
-      toolName: "run_terminal_command",
-      toolInput: { command: "git push --force origin main" },
-    });
-    expect(reason).not.toBe(null);
-    expect(reason ?? "").toContain("Force-push");
-
-    const allowed = evaluatePreToolUsePayload({
-      toolName: "run_terminal_command",
-      toolInput: { command: "git status" },
-    });
-    expect(allowed).toBe(null);
+    const cwd = mkdtempSync(join(tmpdir(), "lasso-hook-"));
+    const config = join(cwd, "config.json");
+    const env = process.env as Record<string, string | undefined>;
+    const previous = env["LASSO_CONFIG"];
+    try {
+      // The worktree guard runs before the Git guard. Use an unprotected
+      // directory and an explicit registry to exercise the Git refusal.
+      writeFileSync(config, JSON.stringify({ paths: { root: join(cwd, "workspace") } }));
+      env["LASSO_CONFIG"] = config;
+      const envelopes = [
+        (command: string) => ({ cwd, toolName: "run_terminal_command", toolInput: { command } }),
+        (command: string) => ({ cwd, tool_name: "Bash", tool_input: { command } }),
+        (command: string) => ({ tool_name: "Bash", tool_input: { workdir: cwd, command } }),
+      ];
+      for (const envelope of envelopes) {
+        const reason = evaluatePreToolUsePayload(envelope("git push --force origin main"));
+        expect(reason ?? "").toContain("Force-push");
+        expect(evaluatePreToolUsePayload(envelope("git status"))).toBe(null);
+      }
+    } finally {
+      if (previous === undefined) delete env["LASSO_CONFIG"];
+      else env["LASSO_CONFIG"] = previous;
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   test("does not treat / as a stable checkout when no workspace root or config exists", () => {
